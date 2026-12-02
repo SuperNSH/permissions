@@ -42,7 +42,7 @@ pub trait AndroidRaw: Send + Sync {
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
 }
 
-/// The production seam, and the NSH-host integration point. NSH 0.7.1 has no permission
+/// The production seam, and the NSH-host integration point. NSH 0.8.0 has no permission
 /// call beyond notifications (`platform/notifications.rs` serves those), so every call here
 /// reports `BridgeUnavailable`: a coded setup failure, never a silent denial. The host
 /// integration replaces these bodies.
