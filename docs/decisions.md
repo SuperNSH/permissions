@@ -18,7 +18,7 @@ Decided 2026-11-09. The first release covers every platform an NSH app ships on,
 
 ### NSH version: nsh-core 0.7.1
 
-Decided 2026-11-09 on 0.4.0; moved to 0.5.0 on 2026-11-12 with the sibling libraries, and to 0.5.1 on 2026-11-17, and to 0.6.0 on 2026-11-18, and to 0.7.1 on 2026-11-25. Every SuperNSH library pins `nsh-core = "0.7.1"`, with `nsh-engine` and `nsh-testing` 0.7.1 as dev-dependencies where it has them. This crate matches them, so the native module, the headless test driver and the TSX package all line up with the same engine.
+Decided 2026-11-09 on 0.4.0; moved to 0.5.0 on 2026-11-12 with the sibling libraries, and to 0.5.1 on 2026-11-17, and to 0.6.0 on 2026-11-18, to 0.7.1 on 2026-11-25, and to 0.8.0 on 2026-12-02. Every SuperNSH library pins `nsh-core = "0.8.0"`, with `nsh-engine` and `nsh-testing` 0.8.0 as dev-dependencies where it has them. This crate matches them, so the native module, the headless test driver and the TSX package all line up with the same engine.
 
 ### The Android rationale rule was amended
 
