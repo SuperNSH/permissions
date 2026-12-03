@@ -12,7 +12,6 @@ const CODES: PermissionsErrorCode[] = [
   "ERR_PERMISSIONS_BACKEND",
 ];
 
-/** The same wording as the Rust crate's messages, so both sides say the same thing. */
 const MESSAGES: Record<PermissionsErrorCode, string> = {
   ERR_PERMISSIONS_UNSUPPORTED_PLATFORM: "This platform has no such permission.",
   ERR_PERMISSIONS_INVALID_ARGUMENT: "An unknown kind string or another bad argument.",

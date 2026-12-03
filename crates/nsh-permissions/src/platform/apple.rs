@@ -1,5 +1,3 @@
-//! The Apple bridge: the system's own answers over a raw seam, mapped to the shared statuses.
-
 use std::{future::ready, sync::Arc};
 
 use crate::{
@@ -9,8 +7,6 @@ use crate::{
     status::Status,
 };
 
-/// What Apple's frameworks say about one permission, in their own words.
-// Only the host wiring constructs these; until it exists, the scripted tests do.
 #[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RawStatus {
@@ -21,24 +17,17 @@ enum RawStatus {
     Restricted,
 }
 
-/// The seam to Apple's own answers. The bridge maps; the seam talks to the system.
-/// It names only the sixteen kinds, all of which apple serves, so no call from here answers
-/// `UnsupportedPlatform`; an unknown kind string is rejected upstream as `InvalidArgument`.
 trait AppleRaw: Send + Sync {
-    /// The system's status for `kind` now, without prompting.
     fn raw_status(
         &self,
         kind: Permission,
     ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
 
-    /// Shows the system's prompt and answers with the status the user chose.
     fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
 
-    /// Opens the app's settings page for `kind`.
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
 }
 
-/// Whether `kind` can come back limited. Photo-library access is the only one (iOS 14+).
 fn limited_kind(kind: Permission) -> bool {
     matches!(
         kind,
@@ -46,21 +35,17 @@ fn limited_kind(kind: Permission) -> bool {
     )
 }
 
-/// Maps one raw answer to a shared status. An unasked permission is not granted, so it reads denied.
 fn map_status(kind: Permission, raw: RawStatus) -> Result<Status, PermissionsError> {
     match raw {
         RawStatus::NotDetermined => Ok(Status::Denied),
         RawStatus::Granted => Ok(Status::Granted),
-        // A denial is final on Apple: only Settings changes it.
         RawStatus::Denied => Ok(Status::PermanentlyDenied),
         RawStatus::Limited if limited_kind(kind) => Ok(Status::Limited),
-        // Apple never reports limited outside the photo library; a seam that does is failing.
         RawStatus::Limited => Err(PermissionsError::new(ErrorKind::Backend)),
         RawStatus::Restricted => Ok(Status::Restricted),
     }
 }
 
-/// The Apple backend: the raw seam's answers under the Apple mapping rules.
 struct AppleBridge<R: AppleRaw> {
     raw: R,
 }
@@ -83,7 +68,6 @@ impl<R: AppleRaw> PermissionBackend for AppleBridge<R> {
         Box::pin(async move {
             let raw = self.raw.raw_status(kind).await?;
             match raw {
-                // iOS asks at most once: only a not-determined kind reaches the prompt.
                 RawStatus::NotDetermined => {
                     let answer = self.raw.prompt(kind).await?;
                     map_status(kind, answer)
@@ -98,8 +82,6 @@ impl<R: AppleRaw> PermissionBackend for AppleBridge<R> {
     }
 }
 
-/// The NSH-host integration point: the seam the host wires to Apple's frameworks. Until it is
-/// wired, every call answers `ERR_PERMISSIONS_BRIDGE_UNAVAILABLE` — coded, never a silent denial.
 struct NshHostRaw;
 
 impl AppleRaw for NshHostRaw {
@@ -119,14 +101,12 @@ impl AppleRaw for NshHostRaw {
     }
 }
 
-/// The one answer an unwired seam gives. Resolves at once, so no call hangs waiting for a host.
 fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsError>> {
     Box::pin(ready(Err(PermissionsError::new(
         ErrorKind::BridgeUnavailable,
     ))))
 }
 
-/// The Apple platform backend.
 pub fn default_backend() -> Arc<dyn PermissionBackend> {
     Arc::new(AppleBridge::new(NshHostRaw))
 }
@@ -156,8 +136,6 @@ mod tests {
         Permission::AppTrackingTransparency,
     ];
 
-    /// A seam whose answers the test scripts, with iOS's memory: a prompt is asked at most once,
-    /// and its answer becomes the status. Clones share one state.
     #[derive(Clone)]
     struct Script {
         state: Arc<Mutex<ScriptState>>,
@@ -186,17 +164,14 @@ mod tests {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// Sets what the next prompt answers; `None` dismisses it, which cancels.
         fn set_answer(&self, answer: Option<RawStatus>) {
             self.lock().answer = answer;
         }
 
-        /// Sets whether opening settings works.
         fn set_settings_ok(&self, ok: bool) {
             self.lock().settings_ok = ok;
         }
 
-        /// How many times the prompt seam was touched.
         fn prompts(&self) -> usize {
             self.lock().prompts
         }
@@ -217,7 +192,6 @@ mod tests {
             let mut state = self.lock();
             state.prompts += 1;
             let answer = state.answer;
-            // The system remembers the user's choice; a dismissal changes nothing.
             if let Some(chosen) = answer {
                 state.status = chosen;
             }
@@ -303,7 +277,6 @@ mod tests {
         );
         assert_eq!(script.prompts(), 0, "limited needs no prompt");
 
-        // A prompt can also land on limited, and it stays distinct from granted.
         let answered = Script::new(RawStatus::NotDetermined);
         answered.set_answer(Some(RawStatus::Limited));
         let backend = AppleBridge::new(answered.clone());
@@ -313,7 +286,6 @@ mod tests {
         );
         assert_eq!(answered.prompts(), 1);
 
-        // A kind that cannot be limited is a failing seam, never a misread status.
         let backend = AppleBridge::new(Script::new(RawStatus::Limited));
         assert_eq!(
             backend.check(Permission::Camera).await.unwrap_err().kind(),
@@ -330,7 +302,6 @@ mod tests {
             backend.check(Permission::Contacts).await.unwrap(),
             Status::Restricted
         );
-        // MDM holds the permission; a prompt cannot lift it, so none is shown.
         assert_eq!(
             backend.request(Permission::Contacts).await.unwrap(),
             Status::Restricted
@@ -361,7 +332,6 @@ mod tests {
             Status::Granted
         );
         assert_eq!(script.prompts(), 1);
-        // The system remembers the grant: a later check sees it without prompting.
         assert_eq!(
             backend.check(Permission::Camera).await.unwrap(),
             Status::Granted

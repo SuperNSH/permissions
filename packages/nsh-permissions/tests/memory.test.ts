@@ -1,7 +1,6 @@
 import { expect, test } from "nsh/test";
 import { memoryBackend, Permissions, type PermissionsBackend, type Permission, type Status } from "../src";
 
-/** Lets the answer of a finished backend call reach the facade, which settles a microtask later. */
 async function delivered(): Promise<void> {
   for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
 }
@@ -17,7 +16,6 @@ test("a_call_resolves_exactly_once", async () => {
   });
   expect(await call).toBe("granted");
   await delivered();
-  // The second delivery found the caller served; the gate is free for the next request.
   expect(answers).toBe(1);
   expect(await permissions.request("camera")).toBe("granted");
 });
@@ -31,7 +29,6 @@ test("cancel_resolves_with_cancelled", async () => {
   expect(permissions.cancel("camera")).toBe(true);
   await expect(call).rejects.toMatchObject({ code: "ERR_PERMISSIONS_CANCELLED" });
   expect(permissions.cancel("camera")).toBe(false);
-  // The prompt the backend held still waits there; finishing it changes nothing now.
   expect(backend.finishRequest("camera", "granted")).toBe(true);
   expect(backend.requestPending("camera")).toBe(false);
   await delivered();
@@ -41,14 +38,12 @@ test("cancel_resolves_with_cancelled", async () => {
 });
 
 test("deadline_resolves_with_timeout", async () => {
-  // A request a hanging platform never answers ends at its deadline, and the gate recovers.
   const backend = memoryBackend();
   backend.neverAnswerRequests();
   const permissions = Permissions.withBackend(backend, { request: 20 });
   await expect(permissions.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_TIMEOUT" });
   await expect(permissions.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_TIMEOUT" });
   expect(backend.requestsStarted()).toBe(2);
-  // A check that never answers meets the query deadline the same way.
   const silent: PermissionsBackend = {
     check: () => new Promise<Status>(() => {}),
     request: (kind: Permission) => memoryBackend().request(kind),
@@ -87,7 +82,6 @@ test("returning to the script answers requests at once again", async () => {
   expect(backend.requestPending("camera")).toBe(true);
   expect(backend.finishRequest("camera", "granted")).toBe(true);
   expect(await held).toBe("granted");
-  // Back to the script: the next request answers itself, with no finishRequest to drive it.
   backend.answerRequestsAtOnce();
   expect(await permissions.request("camera")).toBe("denied");
   expect(backend.requestPending("camera")).toBe(false);

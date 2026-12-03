@@ -69,6 +69,5 @@ test("platformOf prefers its hint, and a browser's permissions API means the web
   } finally {
     if (!hadNavigator) delete scope.navigator;
   }
-  // The headless test engine runs as iOS, which the matrix calls apple.
   expect(platformOf()).toBe("apple");
 });

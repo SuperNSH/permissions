@@ -21,8 +21,6 @@ const CODES: PermissionsErrorCode[] = [
 test("every_kind_reaches_the_caller_with_its_code", async () => {
   const backend = memoryBackend();
   const permissions = Permissions.withBackend(backend, { request: 500, query: 500 });
-  // Seven codes ride a scripted backend, through check and request alike; the eighth is the
-  // facade's own refusal of a second request while one runs.
   for (const code of CODES) {
     if (code === "ERR_PERMISSIONS_IN_PROGRESS") continue;
     backend.setCheck("camera", code);
@@ -49,7 +47,6 @@ test("unknown_kind_string_is_refused", async () => {
   await expect(permissions.openSettings("Camera" as Permission)).rejects.toMatchObject({
     code: "ERR_PERMISSIONS_INVALID_ARGUMENT",
   });
-  // None of them reached the backend.
   expect(backend.requestsStarted()).toBe(0);
 });
 
@@ -59,14 +56,12 @@ test("second_request_while_one_runs_is_in_progress", async () => {
   const permissions = Permissions.withBackend(backend, { request: 1000 });
   const first = permissions.request("camera");
   await expect(permissions.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_IN_PROGRESS" });
-  // The gate is per kind: another kind's request runs beside it.
   const other = permissions.request("microphone");
   expect(backend.requestsStarted()).toBe(2);
   expect(backend.finishRequest("camera", "granted")).toBe(true);
   expect(await first).toBe("granted");
   expect(backend.finishRequest("microphone", "denied")).toBe(true);
   expect(await other).toBe("denied");
-  // With the first answered, a new camera request runs again.
   const again = permissions.request("camera");
   await expect(permissions.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_IN_PROGRESS" });
   backend.finishRequest("camera", "limited");
@@ -78,7 +73,6 @@ test("ios_missing_bridge_is_never_silent_denial", async () => {
   backend.setCheck("camera", "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
   backend.setRequestAnswer("camera", "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
   const permissions = Permissions.withBackend(backend, { request: 500, query: 500 });
-  // The code reaches the caller as itself, never dressed up as a denied status.
   await expect(permissions.check("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE" });
   await expect(permissions.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE" });
 });
@@ -94,7 +88,6 @@ test("statuses pass through, openSettings resolves, and a scripted refusal keeps
   await expect(permissions.openSettings("photos")).rejects.toMatchObject({
     code: "ERR_PERMISSIONS_SERVICE_DISABLED",
   });
-  // With the script cleared, the kind resolves again.
   backend.setOpenSettings("photos");
   expect(await permissions.openSettings("photos")).toBeUndefined();
 });
@@ -128,7 +121,6 @@ test("a browser's navigator takes the default backend to the web APIs", async ()
   scope.navigator = { permissions: {} };
   try {
     const permissions = new Permissions({ timeouts: { query: 500 } });
-    // photos is outside the web matrix, so the web backend refuses it: proof of which backend runs.
     await expect(permissions.check("photos")).rejects.toMatchObject({
       code: "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM",
     });
@@ -143,9 +135,7 @@ test("default-constructed instances share one process-wide gate registry", async
   const first = new Permissions({ backend, timeouts: { request: 1000 } });
   const second = new Permissions({ backend, timeouts: { request: 1000 } });
   const call = first.request("camera");
-  // The second handle is another object, but the process allows one camera request at a time.
   await expect(second.request("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_IN_PROGRESS" });
-  // A withBackend handle gates alone: the same kind runs beside the shared one, on its own backend.
   const isolatedBackend = memoryBackend();
   isolatedBackend.holdRequestsForTheTest();
   const beside = Permissions.withBackend(isolatedBackend, { request: 1000 }).request("camera");

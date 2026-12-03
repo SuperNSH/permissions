@@ -1,9 +1,3 @@
-//! The Linux bridge: no raw seam exists this release.
-//!
-//! Desktop Linux has no standard per-app runtime permission model — xdg-desktop-portal serves
-//! sandboxes that opt in, and a flatpak answer would not hold for a plain binary — so every
-//! kind is coded `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` instead of guessed at.
-
 use std::{future::ready, sync::Arc};
 
 use crate::{
@@ -13,7 +7,6 @@ use crate::{
     status::Status,
 };
 
-/// The Linux backend: the frozen support matrix serves no kind here.
 struct LinuxBridge;
 
 impl PermissionBackend for LinuxBridge {
@@ -30,15 +23,12 @@ impl PermissionBackend for LinuxBridge {
     }
 }
 
-/// Every kind's answer, ready on first poll so no call can hang. A denial here would lie;
-/// only the coded error tells the truth.
 fn unsupported<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsError>> {
     Box::pin(ready(Err(PermissionsError::new(
         ErrorKind::UnsupportedPlatform,
     ))))
 }
 
-/// The Linux platform backend.
 pub fn default_backend() -> Arc<dyn PermissionBackend> {
     Arc::new(LinuxBridge)
 }

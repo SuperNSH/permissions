@@ -1,6 +1,3 @@
-//! The permissions as TSX sees them: `NativePermissions`, a class whose async members reject with
-//! a `code` on failure. Results are plain wire strings; prompts stay on the Rust side.
-
 use nsh_core::prelude::*;
 
 use crate::{
@@ -10,7 +7,6 @@ use crate::{
     status::{Status, status_wire_name},
 };
 
-/// A permissions handle. Create one and keep it; every handle shares the platform's request gates.
 #[class]
 pub struct NativePermissions {
     permissions: Permissions,
@@ -18,14 +14,12 @@ pub struct NativePermissions {
 
 #[class]
 impl NativePermissions {
-    /// The platform's permissions.
     pub fn new() -> NativePermissions {
         NativePermissions {
             permissions: Permissions::new(),
         }
     }
 
-    /// The status of `kind` (such as `"camera"`): one of the five status wire names.
     pub async fn check(this: Instance<Self>, kind: String) -> Result<String, JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;
@@ -33,7 +27,6 @@ impl NativePermissions {
         Ok(status_name(status))
     }
 
-    /// Shows the system's prompt for `kind` and answers with the resulting status.
     pub async fn request(this: Instance<Self>, kind: String) -> Result<String, JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;
@@ -41,7 +34,6 @@ impl NativePermissions {
         Ok(status_name(status))
     }
 
-    /// Opens the app's settings page for `kind`.
     pub async fn open_settings(this: Instance<Self>, kind: String) -> Result<(), JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;
@@ -55,12 +47,10 @@ impl Default for NativePermissions {
     }
 }
 
-/// The error a rejection carries: its message, and the `code` apps match on.
 fn into_js(error: PermissionsError) -> JsError {
     JsError::Error(error.message().to_owned()).with_code(error.code())
 }
 
-/// The kind a wire string names, refusing one TSX should never send.
 fn to_kind(kind: &str) -> Result<Permission, JsError> {
     kind_from_wire(kind).ok_or_else(|| {
         JsError::Error(format!("unknown permission kind: {kind}"))

@@ -7,7 +7,6 @@ import {
   type WebPermissionState,
 } from "../src";
 
-/** A Permissions API stub that always answers `state`, recording the names it was asked. */
 function permissionsService(state: WebPermissionState): { service: WebBackendOptions["permissions"]; names: () => string[] } {
   const names: string[] = [];
   return {
@@ -21,7 +20,6 @@ function permissionsService(state: WebPermissionState): { service: WebBackendOpt
   };
 }
 
-/** A Notification stub whose prompt answers `answer`, counting the prompts it showed. */
 function notificationService(answer: WebNotificationAnswer): { service: WebBackendOptions["notification"]; prompts: () => number } {
   let prompts = 0;
   return {
@@ -57,7 +55,6 @@ test("web_unsupported_kinds_are_coded", async () => {
     await expect(backend.check(kind)).rejects.toMatchObject({ code: "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM" });
     await expect(backend.request(kind)).rejects.toMatchObject({ code: "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM" });
   }
-  // The web has no settings app at all, so openSettings refuses for every kind.
   await expect(backend.openSettings("camera")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM" });
 });
 
@@ -65,7 +62,6 @@ test("web_notification_dismissed_is_denied", async () => {
   const permissions = permissionsService("prompt");
   const notification = notificationService("default");
   const backend = webBackend({ permissions: permissions.service, notification: notification.service });
-  // The user dismissed the dialog: "default" has no third status to land in, and it lands once.
   expect(await backend.request("notifications")).toBe("denied");
   expect(notification.prompts()).toBe(1);
   const granted = webBackend({
@@ -80,9 +76,7 @@ test("check maps the query states, and a decided kind is never re-prompted", asy
     const permissions = permissionsService(state);
     const notification = notificationService("granted");
     const backend = webBackend({ permissions: permissions.service, notification: notification.service });
-    // Check: granted stays granted; denied and prompt both read denied, the web's own limit.
     expect(await backend.check("camera")).toBe(state === "granted" ? "granted" : "denied");
-    // Request: a decided kind answers itself without prompting again.
     expect(await backend.request("camera")).toBe(state === "granted" ? "granted" : "denied");
     expect(notification.prompts()).toBe(0);
   }
@@ -126,12 +120,9 @@ test("a notification seam alone never answers another kind", async () => {
   const backend = webBackend({
     notification: { requestPermission: async () => "granted", permission: "granted" },
   });
-  // No Permissions service: camera, microphone, location and motion have no seam left, and the
-  // notification's granted state is not theirs to borrow.
   for (const kind of ["camera", "microphone", "location", "motion"] as Permission[]) {
     await expect(backend.check(kind)).rejects.toMatchObject({ code: "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE" });
     await expect(backend.request(kind)).rejects.toMatchObject({ code: "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE" });
   }
-  // The notifications kind, whose seam it is, still reads it.
   expect(await backend.check("notifications")).toBe("granted");
 });

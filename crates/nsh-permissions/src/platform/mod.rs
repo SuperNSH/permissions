@@ -1,6 +1,3 @@
-//! The platform bridges. Every bridge compiles on every host — its rules are pure mapping logic —
-//! so its tests run everywhere; `default_backend` picks the one this build runs on.
-
 mod android;
 mod apple;
 mod linux;
@@ -13,11 +10,6 @@ use std::sync::Arc;
 
 use crate::backend::PermissionBackend;
 
-/// The backend of the target this build runs on.
-///
-/// The `cfg!` chain keeps every bridge compiled and referenced on every host, so no bridge goes
-/// untested on the machines that run CI. Notifications are the one kind NSH 0.8.0 answers itself,
-/// so Apple, Android and the web serve them through `notifications::via_nsh`.
 pub(crate) fn default_backend() -> Arc<dyn PermissionBackend> {
     if cfg!(target_vendor = "apple") {
         notifications::via_nsh(apple::default_backend())

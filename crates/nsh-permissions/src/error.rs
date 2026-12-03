@@ -1,33 +1,18 @@
-//! The errors a permissions call reports. Each has a stable code; a message says what to do.
-
 use std::fmt;
 
-/// What went wrong, as a stable code; see [`PermissionsError::code`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// This platform has no such permission this release.
     UnsupportedPlatform,
-    /// An unknown kind string or another bad argument.
     InvalidArgument,
-    /// The host bridge is missing, as with a missing iOS Podfile macro; never read this as a denial.
     BridgeUnavailable,
-    /// A global service the permission needs is off, such as location services or a privacy toggle.
     ServiceDisabled,
-    /// A request for this kind is already running; one runs at a time.
     InProgress,
-    /// The caller or the system cancelled the request.
     Cancelled,
-    /// The deadline passed before the platform answered.
     Timeout,
-    /// The platform's permission service failed; `status` holds its own code where it gives one.
     Backend,
 }
 
-/// A failed permissions call.
-///
-/// `Display` writes the stable code; [`PermissionsError::message`] says what to do. Neither holds
-/// user data.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .kind.code())]
 pub struct PermissionsError {
@@ -36,41 +21,34 @@ pub struct PermissionsError {
 }
 
 impl PermissionsError {
-    /// An error of `kind`, with no platform status.
     pub fn new(kind: ErrorKind) -> Self {
         Self { kind, status: None }
     }
 
-    /// The same error, carrying the platform's own status code.
     #[must_use]
     pub fn with_status(mut self, status: i64) -> Self {
         self.status = Some(status);
         self
     }
 
-    /// What went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// The platform's status code, when the platform gave one.
     pub fn status(&self) -> Option<i64> {
         self.status
     }
 
-    /// The stable code, such as `ERR_PERMISSIONS_CANCELLED`. Apps match on this.
     pub fn code(&self) -> &'static str {
         self.kind.code()
     }
 
-    /// What to do about it, in one sentence.
     pub fn message(&self) -> &'static str {
         self.kind.message()
     }
 }
 
 impl ErrorKind {
-    /// The stable code of this kind.
     pub fn code(self) -> &'static str {
         match self {
             ErrorKind::UnsupportedPlatform => "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM",
@@ -84,7 +62,6 @@ impl ErrorKind {
         }
     }
 
-    /// What to do about it, in one sentence.
     pub fn message(self) -> &'static str {
         match self {
             ErrorKind::UnsupportedPlatform => "This platform has no such permission.",

@@ -1,7 +1,6 @@
 import { mount, signal, Text, View } from "nsh";
 import { Permissions, PermissionsError, type Status } from "./src";
 
-/** The device's permissions, through the Rust crate. */
 const permissions = new Permissions();
 
 const message = signal("camera checking");
@@ -10,7 +9,6 @@ function codeOf(error: unknown): string {
   return error instanceof PermissionsError ? error.code : "unknown error";
 }
 
-// The screen's one read: the camera status, or the code its rejection carries.
 permissions.check("camera").then(
   (status: Status) => message.set(`camera ${status}`),
   (error: unknown) => message.set(`camera error ${codeOf(error)}`),

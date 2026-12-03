@@ -4,10 +4,6 @@ import { asPermissionsError } from "./errors";
 import type { Permission } from "./permission";
 import type { Status } from "./status";
 
-/**
- * The Rust crate's permissions (`nsh-permissions/native`). The app or package must list the
- * crate under `"rust"` in `nsh.json`; importing this module without it fails the bundle.
- */
 export function rustBackend(): PermissionsBackend {
   return new RustBackend();
 }

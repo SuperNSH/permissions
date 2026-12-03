@@ -1,5 +1,3 @@
-//! The backend for a target with no bridge: every call reports the missing bridge, never a denial.
-
 use std::{future::ready, sync::Arc};
 
 use crate::{
@@ -9,7 +7,6 @@ use crate::{
     status::Status,
 };
 
-/// Answers `ERR_PERMISSIONS_BRIDGE_UNAVAILABLE` for every call: honest, coded, never hanging.
 struct Unsupported;
 
 impl PermissionBackend for Unsupported {
@@ -32,7 +29,6 @@ fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsErro
     ))))
 }
 
-/// The backend of a target with no bridge of its own.
 pub(super) fn default_backend() -> Arc<dyn PermissionBackend> {
     Arc::new(Unsupported)
 }

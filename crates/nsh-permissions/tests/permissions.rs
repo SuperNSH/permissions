@@ -1,6 +1,3 @@
-//! `Permissions` through the fake backend: one request per kind, one resolution per call,
-//! cancellation and deadlines.
-
 use std::{
     future::Future,
     sync::{
@@ -15,8 +12,6 @@ use nsh_permissions::{
     PermissionsError, Status, Timeouts,
 };
 
-/// Runs `future` on a current-thread runtime inside a `LocalSet`: the facade's futures are not
-/// `Send` (the seam's futures are not), so its tests spawn locally.
 fn run<F: Future>(future: F) -> F::Output {
     let local = tokio::task::LocalSet::new();
     tokio::runtime::Builder::new_current_thread()
@@ -26,7 +21,6 @@ fn run<F: Future>(future: F) -> F::Output {
         .block_on(local.run_until(future))
 }
 
-/// Yields until `ready` holds, so a spawned call has reached its backend.
 async fn settle(ready: impl Fn() -> bool) {
     for _ in 0..1000 {
         if ready() {
@@ -37,10 +31,6 @@ async fn settle(ready: impl Fn() -> bool) {
     panic!("the call never reached its backend");
 }
 
-/// The deadline tests wait real milliseconds instead of pausing tokio's clock: the facade's
-/// timer is nsh-core's, whose off-engine fallback reads real time, and a paused clock would
-/// desynchronize the two.
-/// Starts a request on its own task, and waits until its prompt is up.
 async fn start_request(
     permissions: &Permissions,
     fake: &FakeBackend,
@@ -141,7 +131,6 @@ fn a_call_resolves_exactly_once() {
             Status::Granted
         );
         assert_eq!(fake.requests_started(), 1);
-        // The double answer left no phantom state: the gate freed once, so the next call runs.
         assert_eq!(
             permissions.request(Permission::Camera).await.unwrap(),
             Status::Granted
@@ -161,7 +150,6 @@ fn cancel_resolves_with_cancelled() {
         let error = call.await.unwrap().unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Cancelled);
         assert_eq!(error.code(), "ERR_PERMISSIONS_CANCELLED");
-        // Nothing runs any more: a second cancel reports false, and the held request is spent.
         assert!(!permissions.cancel(Permission::Camera));
         assert!(!fake.finish_request(Permission::Camera, Ok(Status::Granted)));
     });
@@ -181,7 +169,6 @@ fn deadline_resolves_with_timeout() {
         let error = call.await.unwrap().unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Timeout);
         assert_eq!(error.code(), "ERR_PERMISSIONS_TIMEOUT");
-        // The timed-out call freed the gate: the next one starts and is answered at once.
         fake.answer_requests_at_once();
         fake.set_request_answer(Permission::Camera, Ok(Status::Granted));
         let next = spawn_request(&permissions);
@@ -190,7 +177,6 @@ fn deadline_resolves_with_timeout() {
     });
 }
 
-/// A backend that never answers, to prove the deadlines end the call. The flag says a call arrived.
 #[derive(Clone, Default)]
 struct SilentBackend {
     polled: Arc<AtomicBool>,
@@ -294,7 +280,6 @@ fn a_dropped_request_frees_the_gate() {
         call.abort();
         let _ = call.await;
         assert!(!fake.request_pending(Permission::Camera));
-        // The dropped call freed the gate: the next one runs and is answered once.
         let next = spawn_request(&permissions);
         settle(|| fake.request_pending(Permission::Camera)).await;
         assert!(fake.finish_request(Permission::Camera, Ok(Status::Limited)));

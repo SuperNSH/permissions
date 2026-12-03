@@ -1,6 +1,3 @@
-//! The permission kinds, their wire names, and the frozen platform support matrix.
-
-/// A permission an app can ask for, named as `permission_handler` names it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Permission {
@@ -22,7 +19,6 @@ pub enum Permission {
     AppTrackingTransparency,
 }
 
-/// A platform this release knows the support of.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Platform {
@@ -33,7 +29,6 @@ pub enum Platform {
     Web,
 }
 
-/// Whether `platform` serves `kind` this release. The table is frozen; the TS side asserts the same one.
 pub fn supports(platform: Platform, kind: Permission) -> bool {
     match platform {
         Platform::Apple => true,
@@ -57,7 +52,6 @@ pub fn supports(platform: Platform, kind: Permission) -> bool {
     }
 }
 
-/// The wire name of `kind`: the string TSX sends and receives.
 pub fn kind_wire_name(kind: Permission) -> &'static str {
     match kind {
         Permission::Camera => "camera",
@@ -79,7 +73,6 @@ pub fn kind_wire_name(kind: Permission) -> &'static str {
     }
 }
 
-/// The kind a wire name names, or `None` when TSX sent an unknown one.
 pub fn kind_from_wire(name: &str) -> Option<Permission> {
     match name {
         "camera" => Some(Permission::Camera),

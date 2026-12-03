@@ -1,8 +1,3 @@
-//! The Windows bridge: the privacy settings' answers, mapped to [`PermissionBackend`].
-//!
-//! Windows governs these kinds with per-app privacy toggles, not per-call consent dialogs, so
-//! `request` resolves the same answer as `check`: only the settings app can change it.
-
 use std::{future::ready, sync::Arc};
 
 use crate::{
@@ -12,9 +7,6 @@ use crate::{
     status::Status,
 };
 
-/// What the Windows privacy settings say about one kind, in their own words. There are two
-/// answers — the app may use it or may not; no prompt, no partial grant, comes from the system.
-// Only the host wiring constructs these; until it exists, the scripted tests do.
 #[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RawStatus {
@@ -22,26 +14,20 @@ enum RawStatus {
     Denied,
 }
 
-/// Windows' own answers for one kind, as the NSH host reads them from the privacy settings.
-/// Only the system's own state; every mapping rule lives in [`WindowsBridge`].
 trait WindowsRaw: Send + Sync {
-    /// Whether the global privacy toggle for `kind` is on.
     fn privacy_enabled(
         &self,
         kind: Permission,
     ) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    /// Whether a policy the user cannot lift, such as MDM, holds `kind`.
     fn policy_locked(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    /// The setting's own answer for `kind`: granted or denied.
     fn raw_status(
         &self,
         kind: Permission,
     ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
 }
 
-/// The bridge over a [`WindowsRaw`]: the windows row of the matrix, mapped rule for rule.
 struct WindowsBridge<R: WindowsRaw> {
     raw: R,
 }
@@ -51,12 +37,10 @@ impl<R: WindowsRaw> WindowsBridge<R> {
         Self { raw }
     }
 
-    /// The one answer both `check` and `request` give; the rules in their frozen order.
     async fn answer(&self, kind: Permission) -> Result<Status, PermissionsError> {
         if !supports(Platform::Windows, kind) {
             return Err(PermissionsError::new(ErrorKind::UnsupportedPlatform));
         }
-        // A toggle turned off disables the service for every app, before any policy is read.
         if !self.raw.privacy_enabled(kind).await? {
             return Err(PermissionsError::new(ErrorKind::ServiceDisabled));
         }
@@ -76,13 +60,11 @@ impl<R: WindowsRaw> PermissionBackend for WindowsBridge<R> {
     }
 
     fn request(&self, kind: Permission) -> BackendFuture<'_, Result<Status, PermissionsError>> {
-        // No per-call consent dialog exists for these kinds; request asks what check asks.
         Box::pin(async move { self.answer(kind).await })
     }
 
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
         Box::pin(ready(if supports(Platform::Windows, kind) {
-            // Windows has a privacy settings page, but only the NSH host can open it.
             Err(PermissionsError::new(ErrorKind::BridgeUnavailable))
         } else {
             Err(PermissionsError::new(ErrorKind::UnsupportedPlatform))
@@ -90,9 +72,6 @@ impl<R: WindowsRaw> PermissionBackend for WindowsBridge<R> {
     }
 }
 
-/// The production seam, and this release's NSH-host integration point: the host wires the Windows
-/// privacy settings here. Until it does, every call is a coded `BridgeUnavailable` — a missing
-/// bridge is never a denial.
 struct HostRaw;
 
 impl WindowsRaw for HostRaw {
@@ -124,7 +103,6 @@ fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsErro
     ))))
 }
 
-/// The Windows platform backend.
 pub fn default_backend() -> Arc<dyn PermissionBackend> {
     Arc::new(WindowsBridge::new(HostRaw))
 }
@@ -135,11 +113,8 @@ mod tests {
     use Permission::*;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    /// The Windows row of the support matrix.
     const WINDOWS_KINDS: [Permission; 3] = [Camera, Microphone, Location];
 
-    /// A raw whose answers the test scripts, counting calls so a test can prove which rules ran.
-    /// Clones share one state.
     #[derive(Clone)]
     struct Scripted {
         state: Arc<Mutex<ScriptedState>>,
@@ -223,8 +198,6 @@ mod tests {
 
     #[tokio::test]
     async fn windows_privacy_disabled_reports_service_disabled() {
-        // The privacy toggle off disables the service for every app, on check and on request,
-        // before any policy or setting is read.
         let raw = Scripted::new(Ok(false), Ok(true), Ok(RawStatus::Granted));
         let bridge = WindowsBridge::new(raw.clone());
         for kind in WINDOWS_KINDS {
@@ -268,7 +241,6 @@ mod tests {
             let error = bridge.request(kind).await.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::UnsupportedPlatform, "{kind:?}");
         }
-        // Kinds outside the matrix never reach the system.
         assert_eq!(raw.privacy_calls(), 0);
         assert_eq!(raw.policy_calls(), 0);
         assert_eq!(raw.status_calls(), 0);
@@ -276,7 +248,6 @@ mod tests {
 
     #[tokio::test]
     async fn policy_locked_reports_restricted() {
-        // A policy the user cannot lift reads as restricted, never as a plain denial.
         let raw = Scripted::new(Ok(true), Ok(true), Ok(RawStatus::Denied));
         let bridge = WindowsBridge::new(raw.clone());
         for kind in WINDOWS_KINDS {
@@ -287,8 +258,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_raw_answer_passes_through() {
-        // The seam's two-answer vocabulary maps one for one onto the caller's Status; nothing
-        // else can cross, because nothing else fits in RawStatus.
         for kind in WINDOWS_KINDS {
             for (raw, status) in [
                 (RawStatus::Granted, Status::Granted),
@@ -302,8 +271,6 @@ mod tests {
 
     #[tokio::test]
     async fn request_answers_what_check_answers() {
-        // Windows shows no per-call consent dialog for these kinds: an adaptation of the
-        // check/request split, so both calls give the same answer for the same setting.
         for (privacy, locked, status) in [
             (Ok(true), Ok(false), Ok(RawStatus::Granted)),
             (Ok(true), Ok(false), Ok(RawStatus::Denied)),
@@ -317,7 +284,6 @@ mod tests {
 
     #[tokio::test]
     async fn open_settings_needs_the_host_bridge() {
-        // Only the NSH host can open the Windows privacy page; until it is wired, say so.
         let bridge = WindowsBridge::new(Scripted::new(Ok(true), Ok(false), Ok(RawStatus::Granted)));
         for kind in WINDOWS_KINDS {
             assert_eq!(
@@ -334,7 +300,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_host_bridge_reports_itself_missing() {
-        // Until the host wires the privacy settings, a missing bridge is a coded setup failure.
         let backend = default_backend();
         assert_eq!(
             backend.check(Permission::Camera).await.unwrap_err().kind(),
@@ -360,7 +325,6 @@ mod tests {
 
     #[tokio::test]
     async fn seam_errors_propagate_with_their_status() {
-        // A failing system query is a coded Backend error, and its own status survives the bridge.
         let error = PermissionsError::new(ErrorKind::Backend).with_status(-2147024894);
         let bridge = WindowsBridge::new(Scripted::new(
             Err(error.clone()),

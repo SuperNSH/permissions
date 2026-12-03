@@ -1,9 +1,3 @@
-//! Notifications through NSH's own permission calls, the one kind NSH 0.8.0 serves.
-//!
-//! `notification_permission` and `request_notification_permission` (`nsh-core`'s ambient calls,
-//! `element/ambient.rs`) answer on iOS, macOS, Android and the web. NSH has no other permission
-//! call, so every other kind goes to the platform bridge underneath.
-
 use std::sync::Arc;
 
 use nsh_core::notifications::NotificationPermission;
@@ -16,16 +10,12 @@ use crate::{
     status::Status,
 };
 
-/// Where the notification permission comes from. NSH in production, a script in tests.
 trait NotificationSource: Send + Sync {
-    /// The permission now, without asking.
     fn permission(&self) -> BackendFuture<'_, NotificationPermission>;
 
-    /// Asks the user once and answers with the permission.
     fn request(&self) -> BackendFuture<'_, NotificationPermission>;
 }
 
-/// NSH's ambient calls; they run only on the engine's thread, inside one of its tasks.
 struct Nsh;
 
 impl NotificationSource for Nsh {
@@ -38,8 +28,6 @@ impl NotificationSource for Nsh {
     }
 }
 
-/// Maps NSH's answer to a status. A permission not asked yet reads denied, as on every bridge
-/// here; a refusal is final because NSH says only the system's settings change it.
 fn map(permission: NotificationPermission) -> Result<Status, PermissionsError> {
     match permission {
         NotificationPermission::Granted => Ok(Status::Granted),
@@ -51,7 +39,6 @@ fn map(permission: NotificationPermission) -> Result<Status, PermissionsError> {
     }
 }
 
-/// Serves `Permission::Notifications` from `source` and every other call from `inner`.
 struct ViaNotifications<S> {
     inner: Arc<dyn PermissionBackend>,
     source: S,
@@ -77,7 +64,6 @@ impl<S: NotificationSource> PermissionBackend for ViaNotifications<S> {
     }
 }
 
-/// `inner`, with notifications answered by NSH.
 pub(crate) fn via_nsh(inner: Arc<dyn PermissionBackend>) -> Arc<dyn PermissionBackend> {
     Arc::new(ViaNotifications { inner, source: Nsh })
 }
@@ -89,7 +75,6 @@ mod tests {
     use super::*;
     use crate::fake::FakeBackend;
 
-    /// A source whose answers the test sets, counting how often each call ran.
     struct Script {
         now: Mutex<NotificationPermission>,
         after_prompt: NotificationPermission,

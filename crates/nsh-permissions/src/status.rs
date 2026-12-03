@@ -1,22 +1,13 @@
-//! The answer to a permissions call, named as `permission_handler` names it.
-
-/// What the platform says about a permission right now.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// The app may use the permission.
     Granted,
-    /// The app may not; asking again can still show the system's prompt.
     Denied,
-    /// The app may not, and only the system's settings can change that.
     PermanentlyDenied,
-    /// The app may use part of it, such as iOS limited photo access.
     Limited,
-    /// A policy the user cannot lift, such as MDM or parental controls, holds the permission.
     Restricted,
 }
 
-/// The wire name of `status`: the string TSX receives.
 pub fn status_wire_name(status: Status) -> &'static str {
     match status {
         Status::Granted => "granted",
@@ -27,7 +18,6 @@ pub fn status_wire_name(status: Status) -> &'static str {
     }
 }
 
-/// The status a wire name names, or `None` when TSX sent an unknown one.
 pub fn status_from_wire(name: &str) -> Option<Status> {
     match name {
         "granted" => Some(Status::Granted),

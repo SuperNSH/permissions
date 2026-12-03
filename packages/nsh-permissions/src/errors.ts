@@ -1,4 +1,3 @@
-/** The codes a permissions rejection carries. Apps match on `code`. */
 export type PermissionsErrorCode =
   | "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM"
   | "ERR_PERMISSIONS_INVALID_ARGUMENT"
@@ -9,7 +8,6 @@ export type PermissionsErrorCode =
   | "ERR_PERMISSIONS_TIMEOUT"
   | "ERR_PERMISSIONS_BACKEND";
 
-/** Same wording as the Rust crate's messages. None holds the platform's own status. */
 const MESSAGES: Record<PermissionsErrorCode, string> = {
   ERR_PERMISSIONS_UNSUPPORTED_PLATFORM: "This platform has no such permission.",
   ERR_PERMISSIONS_INVALID_ARGUMENT: "An unknown kind string or another bad argument.",
@@ -23,7 +21,6 @@ const MESSAGES: Record<PermissionsErrorCode, string> = {
 
 const KNOWN = new Set<string>(Object.keys(MESSAGES));
 
-/** A rejection of the permissions API. `code` is the stable name; the message says what to do. */
 export class PermissionsError extends Error {
   readonly code: PermissionsErrorCode;
 
@@ -34,11 +31,6 @@ export class PermissionsError extends Error {
   }
 }
 
-/**
- * Turns whatever the native side or a host threw into a coded `PermissionsError`. A host's
- * rejection carries `ERR_NSH_HOST_ERROR`, and its message starts with the code, as
- * `ERR_PERMISSIONS_CANCELLED: text`. Anything unknown is a backend failure.
- */
 export function asPermissionsError(error: unknown): PermissionsError {
   if (error instanceof PermissionsError) return error;
   const raw = (error ?? {}) as { code?: unknown; message?: unknown };

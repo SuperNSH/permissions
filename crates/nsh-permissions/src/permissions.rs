@@ -1,5 +1,3 @@
-//! `Permissions`: the calls an app makes — one in-flight request per kind, one resolution per call.
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -16,14 +14,9 @@ use crate::{
     status::Status,
 };
 
-/// The deadlines a call runs under, on the engine's clock. Expiry resolves the call
-/// `ERR_PERMISSIONS_TIMEOUT`, once, on every target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// The longest a `request` runs. A prompt can outlast this on a platform that cannot be
-    /// dismissed; the call still resolves once, at its deadline.
     pub request: Duration,
-    /// The longest a `check` or an `open_settings` runs.
     pub query: Duration,
 }
 
@@ -36,7 +29,6 @@ impl Default for Timeouts {
     }
 }
 
-/// One running request: the cancel signal its owner watches. `None` once a cancel was delivered.
 struct Pending {
     cancel: Option<oneshot::Sender<()>>,
 }
@@ -53,18 +45,12 @@ impl Shared {
     }
 }
 
-/// The permissions facade: check a status, request a prompt, open the app's settings.
-///
-/// One request per kind runs at a time; a second gets `ERR_PERMISSIONS_IN_PROGRESS`. Every call
-/// resolves exactly once — with its answer, a cancel, or a timeout — never hanging. Clones share
-/// one backend and one set of gates; [`Permissions::new`] returns the platform's shared handle.
 #[derive(Clone)]
 pub struct Permissions {
     shared: Arc<Shared>,
 }
 
 impl Permissions {
-    /// The platform's permissions, with one set of request gates for the whole process.
     pub fn new() -> Self {
         static PLATFORM: OnceLock<Permissions> = OnceLock::new();
         PLATFORM
@@ -72,8 +58,6 @@ impl Permissions {
             .clone()
     }
 
-    /// Permissions through `backend`, with their own gates. Tests use this with a
-    /// [`crate::FakeBackend`].
     pub fn with_backend(backend: Arc<dyn PermissionBackend>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -84,7 +68,6 @@ impl Permissions {
         }
     }
 
-    /// Sets the deadlines every call runs under. Every clone shares them.
     #[must_use]
     pub fn with_timeouts(self, timeouts: Timeouts) -> Self {
         *self
@@ -103,20 +86,12 @@ impl Permissions {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The status of `kind` right now, without a prompt.
     pub async fn check(&self, kind: Permission) -> Result<Status, PermissionsError> {
         let deadline = self.timeouts().query;
         self.answer_within(deadline, |backend| backend.check(kind))
             .await
     }
 
-    /// Shows the system's prompt for `kind` and waits for the resulting status.
-    ///
-    /// A second request for the same kind while one runs resolves `ERR_PERMISSIONS_IN_PROGRESS`
-    /// immediately. The call resolves exactly once: with the platform's answer, with
-    /// `ERR_PERMISSIONS_CANCELLED` after a [`Permissions::cancel`], or with
-    /// `ERR_PERMISSIONS_TIMEOUT` at its deadline. Dropping the call's future frees the gate for
-    /// the next one.
     pub async fn request(&self, kind: Permission) -> Result<Status, PermissionsError> {
         let (cancel_sender, cancel_receiver) = oneshot::channel::<()>();
         {
@@ -138,23 +113,18 @@ impl Permissions {
         let answer = tokio::select! {
             answer = self.shared.backend.request(kind) => answer,
             _ = cancel_receiver => Err(PermissionsError::new(ErrorKind::Cancelled)),
-            // nsh-core's timer, not tokio's sleep: the engine's loop wakes it on every target
-            // (the web's JS event loop included), so the deadline holds on wasm32 too.
             _ = timer(self.timeouts().request) => Err(PermissionsError::new(ErrorKind::Timeout)),
         };
         drop(gate);
         answer
     }
 
-    /// Opens the app's settings page for `kind`, for a user who denied it permanently.
     pub async fn open_settings(&self, kind: Permission) -> Result<(), PermissionsError> {
         let deadline = self.timeouts().query;
         self.answer_within(deadline, |backend| backend.open_settings(kind))
             .await
     }
 
-    /// Cancels the running request for `kind`; it resolves `ERR_PERMISSIONS_CANCELLED` exactly
-    /// once. Returns `true` when a request was running.
     pub fn cancel(&self, kind: Permission) -> bool {
         let mut requests = self.shared.requests();
         match requests.get_mut(&kind) {
@@ -168,7 +138,6 @@ impl Permissions {
         }
     }
 
-    /// Runs `call` against the backend, ending it at `deadline` on every target.
     async fn answer_within<T>(
         &self,
         deadline: Duration,
@@ -177,8 +146,6 @@ impl Permissions {
         let future = call(&*self.shared.backend);
         tokio::select! {
             answer = future => answer,
-            // nsh-core's timer, not tokio's sleep: the engine's loop wakes it on every target
-            // (the web's JS event loop included), so the deadline holds on wasm32 too.
             _ = timer(deadline) => Err(PermissionsError::new(ErrorKind::Timeout)),
         }
     }
@@ -190,8 +157,6 @@ impl Default for Permissions {
     }
 }
 
-/// Frees the kind's request gate when the call goes, however it ends — answered, cancelled,
-/// timed out, or dropped mid-flight.
 struct GateFree<'a> {
     shared: &'a Shared,
     kind: Permission,

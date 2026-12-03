@@ -1,6 +1,3 @@
-//! Android: the manifest answers what can be asked, the rationale signal infers what Android
-//! never states outright, and the runtime dialog answers the rest.
-
 use std::{future::ready, sync::Arc};
 
 use crate::{
@@ -10,45 +7,29 @@ use crate::{
     status::Status,
 };
 
-/// Android 13: `POST_NOTIFICATIONS` exists, and its runtime dialog with it.
 const SDK_WITH_RUNTIME_NOTIFICATIONS: u32 = 33;
 
-/// The last `targetSdkVersion` an API 33 device still treats as legacy: no dialog is shown.
 const LAST_LEGACY_TARGET: u32 = 32;
 
-/// Android's own answers, as the NSH host reads them over JNI. Every call resolves exactly once,
-/// with a coded error; the bridge adds the mapping rules on top.
 pub trait AndroidRaw: Send + Sync {
-    /// Whether the app's manifest declares the runtime permission for `kind`.
     fn declared(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    /// `shouldShowRequestPermissionRationale` for `kind`.
     fn rationale(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    /// Whether a policy the user cannot lift holds the permission.
     fn restricted(&self) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    /// `Build.VERSION.SDK_INT` of the device.
     fn api_level(&self) -> BackendFuture<'_, Result<u32, PermissionsError>>;
 
-    /// The app's `targetSdkVersion`.
     fn target_sdk(&self) -> BackendFuture<'_, Result<u32, PermissionsError>>;
 
-    /// Shows the runtime dialog for `kind` and answers once, with `Granted` or `Denied`.
     fn start_dialog(&self, kind: Permission)
     -> BackendFuture<'_, Result<Status, PermissionsError>>;
 
-    /// Opens the app's settings page for `kind`.
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
 }
 
-/// The production seam, and the NSH-host integration point. NSH 0.8.0 has no permission
-/// call beyond notifications (`platform/notifications.rs` serves those), so every call here
-/// reports `BridgeUnavailable`: a coded setup failure, never a silent denial. The host
-/// integration replaces these bodies.
 pub struct NshAndroidRaw;
 
-/// Every call's answer until the host bridge exists.
 fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsError>> {
     Box::pin(ready(Err(PermissionsError::new(
         ErrorKind::BridgeUnavailable,
@@ -88,19 +69,15 @@ impl AndroidRaw for NshAndroidRaw {
     }
 }
 
-/// Android's mapping rules over any [`AndroidRaw`]. The facade adds the deadline and the
-/// one-request-per-kind gate; this layer only maps.
 pub struct AndroidBridge<R: AndroidRaw> {
     raw: R,
 }
 
 impl<R: AndroidRaw> AndroidBridge<R> {
-    /// A backend answering through `raw`.
     pub fn new(raw: R) -> Self {
         Self { raw }
     }
 
-    /// Kinds outside the frozen android row resolve `UnsupportedPlatform` before anything else.
     fn gate(kind: Permission) -> Result<(), PermissionsError> {
         if supports(Platform::Android, kind) {
             Ok(())
@@ -109,37 +86,27 @@ impl<R: AndroidRaw> AndroidBridge<R> {
         }
     }
 
-    /// Asks the dialog and maps its answer.
     async fn dialog_status(&self, kind: Permission) -> Result<Status, PermissionsError> {
         match self.raw.start_dialog(kind).await? {
             Status::Granted => Ok(Status::Granted),
             Status::Denied => {
-                // Android states no permanent denial of its own: a rationale signal gone
-                // false — the dialog will not show again — is what infers it.
                 if infers_denial(kind) && !self.raw.rationale(kind).await? {
                     Ok(Status::PermanentlyDenied)
                 } else {
                     Ok(Status::Denied)
                 }
             }
-            // The seam answers Granted or Denied only; a host answering more is broken, not obeyed.
             _ => Err(PermissionsError::new(ErrorKind::Backend)),
         }
     }
 
-    /// Whether notifications are in the legacy regime for this app: the device is below API 33,
-    /// or the app still targets 32 or lower, to which an API 33 device shows no dialog. Either
-    /// way the install-time grant holds and the seam has nothing to ask.
     async fn legacy_notifications(&self) -> Result<bool, PermissionsError> {
         Ok(self.raw.api_level().await? < SDK_WITH_RUNTIME_NOTIFICATIONS
             || self.raw.target_sdk().await? <= LAST_LEGACY_TARGET)
     }
 
-    /// The status of `kind` through the seam. Check and request share it: the seam's one status
-    /// source is the dialog, and no android rule distinguishes the two calls.
     async fn status(&self, kind: Permission) -> Result<Status, PermissionsError> {
         Self::gate(kind)?;
-        // An undeclared kind can never be granted, and no dialog exists to show for it.
         if !self.raw.declared(kind).await? {
             return Ok(Status::PermanentlyDenied);
         }
@@ -153,8 +120,6 @@ impl<R: AndroidRaw> AndroidBridge<R> {
     }
 }
 
-/// Kinds whose denial reads the rationale signal: notifications' inference, extended to the
-/// two split location kinds.
 fn infers_denial(kind: Permission) -> bool {
     matches!(
         kind,
@@ -179,7 +144,6 @@ impl<R: AndroidRaw> PermissionBackend for AndroidBridge<R> {
     }
 }
 
-/// The Android platform backend.
 pub fn default_backend() -> Arc<dyn PermissionBackend> {
     Arc::new(AndroidBridge::new(NshAndroidRaw))
 }
@@ -189,7 +153,6 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    /// A scripted seam: fixed facts, one fixed dialog answer, and a transcript of dialogs started.
     struct Script {
         declared: bool,
         rationale: bool,
@@ -201,7 +164,6 @@ mod tests {
     }
 
     impl Script {
-        /// A declared, unrestricted API 34 device targeting 34, whose dialog grants.
         fn modern_device() -> Self {
             Self {
                 declared: true,
@@ -215,7 +177,6 @@ mod tests {
         }
     }
 
-    /// A raw answer that is already known.
     fn done<T: Send + 'static>(value: T) -> BackendFuture<'static, Result<T, PermissionsError>> {
         Box::pin(ready(Ok(value)))
     }
@@ -263,7 +224,6 @@ mod tests {
         }
     }
 
-    /// A bridge over a script the test changes, with the dialog transcript to assert on.
     fn bridged(
         change: impl FnOnce(&mut Script),
     ) -> (AndroidBridge<Script>, Arc<Mutex<Vec<Permission>>>) {
@@ -273,7 +233,6 @@ mod tests {
         (AndroidBridge::new(script), dialogs)
     }
 
-    /// How many dialogs the script has started.
     fn started(dialogs: &Arc<Mutex<Vec<Permission>>>) -> usize {
         dialogs.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
@@ -282,7 +241,6 @@ mod tests {
     async fn android_notification_denial_is_inferred_from_rationale() {
         let (backend, dialogs) = bridged(|script| {
             script.answer = Status::Denied;
-            // A live rationale signal means the user refused without "don't ask again".
             script.rationale = true;
         });
         assert_eq!(
@@ -297,7 +255,6 @@ mod tests {
 
         let (backend, _dialogs) = bridged(|script| {
             script.answer = Status::Denied;
-            // A rationale signal gone false means the dialog will never show again.
             script.rationale = false;
         });
         assert_eq!(
@@ -308,7 +265,6 @@ mod tests {
 
     #[tokio::test]
     async fn android_target_sdk_32_never_shows_the_dialog() {
-        // A declared kind keeps the legacy install-time grant; there is no dialog to ask with.
         let (backend, dialogs) = bridged(|script| script.target = LAST_LEGACY_TARGET);
         assert_eq!(
             backend.request(Permission::Notifications).await,
@@ -320,7 +276,6 @@ mod tests {
         );
         assert_eq!(started(&dialogs), 0, "the dialog never shows");
 
-        // The undeclared rule still fires first, without the dialog.
         let (backend, dialogs) = bridged(|script| {
             script.target = LAST_LEGACY_TARGET;
             script.declared = false;
@@ -443,8 +398,6 @@ mod tests {
             backend.request(Permission::LocationWhenInUse).await,
             Ok(Status::PermanentlyDenied)
         );
-        // Only notifications and the two split location kinds read the signal: this is the
-        // branch where inference would flip the plain kind, and it must not.
         assert_eq!(
             backend.request(Permission::Location).await,
             Ok(Status::Denied)
@@ -453,7 +406,6 @@ mod tests {
 
     #[tokio::test]
     async fn android_camera_denial_stays_denied() {
-        // Even a rationale signal gone false leaves an ordinary kind plainly denied.
         let (backend, _dialogs) = bridged(|script| {
             script.answer = Status::Denied;
             script.rationale = false;
@@ -503,7 +455,6 @@ mod tests {
                 .kind(),
             ErrorKind::BridgeUnavailable
         );
-        // Every raw fact answers the same way: none of them may read as a silent denial.
         let raw = NshAndroidRaw;
         assert_eq!(
             raw.declared(Permission::Camera).await.unwrap_err().kind(),
