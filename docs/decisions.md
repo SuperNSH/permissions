@@ -18,7 +18,7 @@ Decided 2026-11-09, amended 2026-12-05. The first release covers every platform 
 
 ### NSH version: nsh-core 0.8.0 minimum, 0.8.1 locked
 
-Decided 2026-11-09 on 0.4.0; moved to 0.5.0 on 2026-11-12 with the sibling libraries, and to 0.5.1 on 2026-11-17, and to 0.6.0 on 2026-11-18, to 0.7.1 on 2026-11-25, and to 0.8.0 on 2026-12-02. On 2026-12-05 the lock file and CI moved to 0.8.1, while the manifest keeps the caret requirement `nsh-core = "0.8.0"`. The minimum cannot rise without breaking apps built with NSH 0.8.0: `nsh-cli` 0.8.0 writes exact `nsh-core = "=0.8.0"` dependencies. The crate requires 0.8.0 or later and is tested and locked against 0.8.1.
+Decided 2026-11-09 on 0.4.0; moved to 0.5.0 on 2026-11-12 with the sibling libraries, and to 0.5.1 on 2026-11-17, and to 0.6.0 on 2026-11-18, to 0.7.1 on 2026-11-25, and to 0.8.0 on 2026-12-02. On 2026-12-05 the lock file and CI moved to 0.8.1, while the manifest keeps the caret requirement `nsh-core = "0.8.0"`. The minimum cannot rise without breaking apps built with NSH 0.8.0: `nsh-cli` 0.8.0 writes exact `nsh-core = "=0.8.0"` dependencies. The crate requires 0.8.0 or later and is tested and locked against 0.8.1; that lock move passed CI run 47446416266 green on every job.
 
 ### Bluetooth gets direct platform implementations
 
