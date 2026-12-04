@@ -54,8 +54,8 @@ const DIALOG_WINDOW: Duration = Duration::from_secs(25);
 const DIALOG_GRACE_MS: u64 = 1500;
 
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
-fn bluetooth_permissions(api: u32) -> &'static [&'static str] {
-    if api >= SDK_WITH_RUNTIME_BLUETOOTH {
+fn bluetooth_permissions(api: u32, target_sdk: u32) -> &'static [&'static str] {
+    if api >= SDK_WITH_RUNTIME_BLUETOOTH && target_sdk >= SDK_WITH_RUNTIME_BLUETOOTH {
         &BLUETOOTH_RUNTIME
     } else {
         &BLUETOOTH_LEGACY
@@ -455,7 +455,8 @@ fn all_granted(
 #[cfg(target_os = "android")]
 fn read_declared(env: &mut Env<'_>) -> Result<bool, PermissionsError> {
     let api = sdk_int(env)?;
-    let required = bluetooth_permissions(api);
+    let target = target_sdk_int(env)?;
+    let required = bluetooth_permissions(api, target);
     let context = app_context(env)?;
     let package = env
         .call_method(
@@ -502,24 +503,28 @@ fn read_declared(env: &mut Env<'_>) -> Result<bool, PermissionsError> {
 #[cfg(target_os = "android")]
 fn read_granted(env: &mut Env<'_>) -> Result<bool, PermissionsError> {
     let api = sdk_int(env)?;
-    if api < SDK_WITH_RUNTIME_BLUETOOTH {
+    let target = target_sdk_int(env)?;
+    let required = bluetooth_permissions(api, target);
+    if required == &BLUETOOTH_LEGACY[..] {
         return Ok(true);
     }
     let context = app_context(env)?;
-    all_granted(env, &context, bluetooth_permissions(api))
+    all_granted(env, &context, required)
 }
 
 #[cfg(target_os = "android")]
 fn read_rationale(env: &mut Env<'_>) -> Result<bool, PermissionsError> {
     let api = sdk_int(env)?;
-    if api < SDK_WITH_RUNTIME_BLUETOOTH {
+    let target = target_sdk_int(env)?;
+    let required = bluetooth_permissions(api, target);
+    if required == &BLUETOOTH_LEGACY[..] {
         return Ok(false);
     }
     let context = app_context(env)?;
     let Some(activity) = current_activity(env) else {
         return Ok(false);
     };
-    for name in bluetooth_permissions(api) {
+    for name in required {
         let permission: JObject<'_> = JString::from_str(env, *name)?.into();
         if permission_granted(env, &context, &permission)? {
             continue;
@@ -545,7 +550,7 @@ fn read_api_level(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
 }
 
 #[cfg(target_os = "android")]
-fn read_target_sdk(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
+fn target_sdk_int(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
     let context = app_context(env)?;
     let info = env
         .call_method(
@@ -559,6 +564,11 @@ fn read_target_sdk(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
         .get_field(&info, jni_str!("targetSdkVersion"), jni_sig!("I"))?
         .i()?;
     Ok(target.max(0) as u32)
+}
+
+#[cfg(target_os = "android")]
+fn read_target_sdk(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
+    target_sdk_int(env)
 }
 
 #[cfg(target_os = "android")]
@@ -578,11 +588,12 @@ fn request_array<'local>(
 #[cfg(target_os = "android")]
 fn run_dialog(env: &mut Env<'_>) -> Result<Status, PermissionsError> {
     let api = sdk_int(env)?;
-    if api < SDK_WITH_RUNTIME_BLUETOOTH {
+    let target = target_sdk_int(env)?;
+    let required = bluetooth_permissions(api, target);
+    if required == &BLUETOOTH_LEGACY[..] {
         return Ok(Status::Granted);
     }
     let context = app_context(env)?;
-    let required = bluetooth_permissions(api);
     if all_granted(env, &context, required)? {
         return Ok(Status::Granted);
     }
@@ -876,23 +887,30 @@ mod tests {
     #[test]
     fn android_bluetooth_permission_sets_follow_the_api_level() {
         assert_eq!(
-            bluetooth_permissions(30),
+            bluetooth_permissions(35, 35),
+            [BLUETOOTH_SCAN, BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE],
+            "API 35 and target 35 use the runtime set"
+        );
+        assert_eq!(
+            bluetooth_permissions(35, 30),
+            [BLUETOOTH, BLUETOOTH_ADMIN],
+            "an Android 12+ device with target 30 keeps the legacy pair"
+        );
+        assert_eq!(
+            bluetooth_permissions(30, 30),
             [BLUETOOTH, BLUETOOTH_ADMIN],
             "API 30 and lower is the legacy install-time pair"
         );
         assert_eq!(
-            bluetooth_permissions(SDK_WITH_RUNTIME_BLUETOOTH),
-            [BLUETOOTH_SCAN, BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE]
-        );
-        assert_eq!(
-            bluetooth_permissions(34),
-            [BLUETOOTH_SCAN, BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE]
+            bluetooth_permissions(30, 35),
+            [BLUETOOTH, BLUETOOTH_ADMIN],
+            "the device API alone cannot select the runtime set"
         );
     }
 
     #[test]
     fn android_bluetooth_missing_permissions_are_the_ungranted() {
-        let required = bluetooth_permissions(SDK_WITH_RUNTIME_BLUETOOTH);
+        let required = bluetooth_permissions(35, 35);
         assert_eq!(
             missing_permissions(required, &[true, false, false]),
             [BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE]
@@ -907,14 +925,14 @@ mod tests {
             "a short answer counts as missing, never as granted"
         );
         assert_eq!(
-            missing_permissions(bluetooth_permissions(30), &[true, false]),
+            missing_permissions(bluetooth_permissions(30, 30), &[true, false]),
             [BLUETOOTH_ADMIN]
         );
     }
 
     #[test]
     fn android_bluetooth_declared_requires_every_permission() {
-        let required = bluetooth_permissions(SDK_WITH_RUNTIME_BLUETOOTH);
+        let required = bluetooth_permissions(35, 35);
         let all = required
             .iter()
             .map(|name| (*name).to_owned())
