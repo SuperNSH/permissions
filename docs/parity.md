@@ -2,12 +2,11 @@
 
 One row per public API item of Flutter's `permission_handler` 13.0.2 (platform interface 4.4.1) and `react-native-permissions` 5.6.3, both read from `.refs/` on 2026-11-09, and what this library does with it. Section 1 is our own API, the yardstick for every row below.
 
-Verified by CI: run 44376370620 on master (https://github.com/SuperNSH/permissions/actions/runs/44376370620) is green on every job: `format`, `rust` on ubuntu, macos and windows (clippy `-D warnings`, then `cargo test --all-targets`), `check` for aarch64-apple-ios-sim, aarch64-linux-android and wasm32-unknown-unknown, and `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test`, including `tests/app.test.tsx`). That run predates the Bluetooth implementation added on the 0.2.0 branch; every other row it covered is unchanged. What no run can show is a device answering: see section 4 and the Blocked list in the README.
+Verified by CI: run 44376370620 on master (https://github.com/SuperNSH/permissions/actions/runs/44376370620) is green on every job: `format`, `rust` on ubuntu, macos and windows (clippy `-D warnings`, then `cargo test --all-targets`), `check` for aarch64-apple-ios-sim, aarch64-linux-android and wasm32-unknown-unknown, and `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test`, including `tests/app.test.tsx`). That run predates the Bluetooth implementation added on the 0.2.0 branch; every other row it covered is unchanged. Bluetooth and the notification tests are verified by run 47423588303 (https://github.com/SuperNSH/permissions/actions/runs/47423588303) on 2026-12-05, green on every job. What no run can show is a device answering: see section 4 and the Blocked list in the README.
 
 Status words:
 
-- **Implemented (CI green)**: coded, with the named test passing in the run above. The platform bridges outside Bluetooth are pure logic this release: every mapping is tested against a scripted raw seam, and every production seam (the NSH host integration point) answers `ERR_PERMISSIONS_BRIDGE_UNAVAILABLE`, so no device has answered anything yet. The exceptions are notifications on Apple, Android and the web, which go through NSH 0.8.0's own permission calls (`platform/notifications.rs`; tests `nsh_answers_map_to_the_shared_statuses`, `notifications_check_asks_nsh_and_never_prompts`, `notifications_request_shows_nsh_prompt_and_reports_its_answer`, `a_refused_notification_prompt_is_permanent`, `other_kinds_and_settings_go_to_the_platform_bridge`), and Bluetooth on Apple and Android, which now calls CoreBluetooth and JNI directly. Those notification tests postdate the CI run named above, so they are unverified until CI runs them. A missing bridge is a coded error, never a silent `denied`.
-- **Implemented (CI pending)**: coded and green in local runs on the 0.2.0 branch, but not yet in a CI run. This is the Bluetooth rows below.
+- **Implemented (CI green)**: coded, with the named test passing in one of the runs above. The platform bridges outside Bluetooth are pure logic this release: every mapping is tested against a scripted raw seam, and every production seam (the NSH host integration point) answers `ERR_PERMISSIONS_BRIDGE_UNAVAILABLE`, so no device has answered anything yet. The exceptions are notifications on Apple, Android and the web, which go through NSH 0.8.0's own permission calls (`platform/notifications.rs`; tests `nsh_answers_map_to_the_shared_statuses`, `notifications_check_asks_nsh_and_never_prompts`, `notifications_request_shows_nsh_prompt_and_reports_its_answer`, `a_refused_notification_prompt_is_permanent`, `other_kinds_and_settings_go_to_the_platform_bridge`), and Bluetooth on Apple and Android, which now calls CoreBluetooth and JNI directly. Those notification tests postdate run 44376370620 but passed in run 47423588303. A missing bridge is a coded error, never a silent `denied`.
 - **Not this release**: out of scope; section 4 says why and what stands in.
 - **Not applicable**: no counterpart in our API; the row says why.
 
@@ -139,16 +138,16 @@ All 41 values, in the order `Permission.values` lists them.
 | `accessMediaLocation` | none (a special consent) | Not this release | section 4 |
 | `activityRecognition` | `Motion` (adapted: folds in beside `sensors`) | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `unknown` | none (a sentinel Flutter never lets you request) | Not applicable | — |
-| `bluetooth` | `Bluetooth` (same name) | Implemented (CI pending) | `apple_bluetooth_maps_authorization_statuses`; `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_check_does_not_start_dialog` |
+| `bluetooth` | `Bluetooth` (same name) | Implemented (CI green) | `apple_bluetooth_maps_authorization_statuses`; `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_check_does_not_start_dialog` |
 | `manageExternalStorage` | none (storage is out of scope) | Not this release | section 4 |
 | `systemAlertWindow` | none (a special consent, not a runtime permission dialog) | Not this release | section 4 |
 | `requestInstallPackages` | none (same) | Not this release | section 4 |
 | `appTrackingTransparency` | `AppTrackingTransparency` (same name; apple only) | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `criticalAlerts` | none (section 4) | Not this release | section 4 |
 | `accessNotificationPolicy` | none (do-not-disturb access, a special consent) | Not this release | section 4 |
-| `bluetoothScan` | `Bluetooth` (adapted: the Android 12 granular split folds into one kind) | Implemented (CI pending) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_missing_permissions_are_the_ungranted` |
-| `bluetoothAdvertise` | `Bluetooth` (same fold) | Implemented (CI pending) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_declared_requires_every_permission` |
-| `bluetoothConnect` | `Bluetooth` (same fold) | Implemented (CI pending) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_dialog_never_shown_waits_for_grace` |
+| `bluetoothScan` | `Bluetooth` (adapted: the Android 12 granular split folds into one kind) | Implemented (CI green) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_missing_permissions_are_the_ungranted` |
+| `bluetoothAdvertise` | `Bluetooth` (same fold) | Implemented (CI green) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_declared_requires_every_permission` |
+| `bluetoothConnect` | `Bluetooth` (same fold) | Implemented (CI green) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_dialog_never_shown_waits_for_grace` |
 | `nearbyWifiDevices` | none (a special consent) | Not this release | section 4 |
 | `videos` | none (media libraries beyond photos are out of scope) | Not this release | section 4 |
 | `audio` | none (same) | Not this release | section 4 |
@@ -195,7 +194,7 @@ RN names each permission by a full platform string (`PERMISSIONS.IOS.CAMERA` is 
 | RN | Here | Status | Covered by |
 |---|---|---|---|
 | `APP_TRACKING_TRANSPARENCY` | `AppTrackingTransparency` (same meaning; apple only) | Implemented (CI green) | `support_matrix_matches_the_spec` |
-| `BLUETOOTH` | `Bluetooth` | Implemented (CI pending) | `apple_bluetooth_maps_authorization_statuses`; `apple_bluetooth_check_does_not_prompt` |
+| `BLUETOOTH` | `Bluetooth` | Implemented (CI green) | `apple_bluetooth_maps_authorization_statuses`; `apple_bluetooth_check_does_not_prompt` |
 | `CALENDARS` | `Calendar` | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `CALENDARS_WRITE_ONLY` | `Calendar` (adapted: the write-only/full split is not modelled) | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `CAMERA` | `Camera` | Implemented (CI green) | `support_matrix_matches_the_spec` |
@@ -224,7 +223,7 @@ RN names each permission by a full platform string (`PERMISSIONS.IOS.CAMERA` is 
 | `READ_CALENDAR`, `WRITE_CALENDAR` | `Calendar` | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `READ_CONTACTS`, `WRITE_CONTACTS` | `Contacts` | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `BODY_SENSORS`, `ACTIVITY_RECOGNITION` | `Motion` (one kind for both) | Implemented (CI green) | `support_matrix_matches_the_spec` |
-| `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT` | `Bluetooth` (the granular Android 12 split folds into one kind) | Implemented (CI pending) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_check_granted`; `android_bluetooth_dialog_open_is_not_permanent` |
+| `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT` | `Bluetooth` (the granular Android 12 split folds into one kind) | Implemented (CI green) | `android_bluetooth_permission_sets_follow_the_api_level`; `android_bluetooth_check_granted`; `android_bluetooth_dialog_open_is_not_permanent` |
 | `READ_MEDIA_IMAGES` | `Photos` | Implemented (CI green) | `support_matrix_matches_the_spec` |
 | `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO` | none (media libraries beyond photos are out of scope) | Not this release | section 4 |
 | `READ_MEDIA_VISUAL_USER_SELECTED` | none (Android 14 partial photo selection is not surfaced; on apple the same user choice answers `Limited`) | Not this release | section 4 |
