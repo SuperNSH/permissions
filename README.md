@@ -12,7 +12,7 @@ In the app's directory:
 nsh add nsh-permissions
 ```
 
-Needs NSH 0.8.0 or later.
+Requires NSH 0.8.0 or later; tested and locked against 0.8.1. The manifest keeps the 0.8.0 minimum so apps built with NSH 0.8.0 still resolve.
 
 TSX code imports from `nsh-permissions`.
 
