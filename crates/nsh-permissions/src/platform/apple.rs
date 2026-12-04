@@ -1,5 +1,15 @@
 use std::{future::ready, sync::Arc};
 
+#[cfg(target_vendor = "apple")]
+use std::time::Duration;
+
+#[cfg(target_vendor = "apple")]
+use objc2::AnyThread;
+#[cfg(target_vendor = "apple")]
+use objc2::rc::Retained;
+#[cfg(target_vendor = "apple")]
+use objc2_core_bluetooth::{CBCentralManager, CBManager};
+
 use crate::{
     backend::{BackendFuture, PermissionBackend},
     error::{ErrorKind, PermissionsError},
@@ -15,6 +25,17 @@ enum RawStatus {
     Denied,
     Limited,
     Restricted,
+}
+
+#[cfg_attr(not(any(target_vendor = "apple", test)), expect(dead_code))]
+fn raw_from_authorization(value: isize) -> RawStatus {
+    match value {
+        0 => RawStatus::NotDetermined,
+        1 => RawStatus::Restricted,
+        2 => RawStatus::Denied,
+        3 => RawStatus::Granted,
+        _ => RawStatus::NotDetermined,
+    }
 }
 
 trait AppleRaw: Send + Sync {
@@ -82,8 +103,10 @@ impl<R: AppleRaw> PermissionBackend for AppleBridge<R> {
     }
 }
 
+#[cfg(not(target_vendor = "apple"))]
 struct NshHostRaw;
 
+#[cfg(not(target_vendor = "apple"))]
 impl AppleRaw for NshHostRaw {
     fn raw_status(
         &self,
@@ -101,6 +124,87 @@ impl AppleRaw for NshHostRaw {
     }
 }
 
+#[cfg(target_vendor = "apple")]
+const PROMPT_POLL: Duration = Duration::from_millis(100);
+#[cfg(target_vendor = "apple")]
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(25);
+
+#[cfg(target_vendor = "apple")]
+struct CbPtr<T>(Retained<T>);
+
+// SAFETY: CoreBluetooth objects are only messaged, never mutated, and the manager is local to one poll.
+#[cfg(target_vendor = "apple")]
+unsafe impl<T> Send for CbPtr<T> {}
+// SAFETY: see the Send impl; every access stays inside the owning async request.
+#[cfg(target_vendor = "apple")]
+unsafe impl<T> Sync for CbPtr<T> {}
+
+#[cfg(target_vendor = "apple")]
+impl<T> std::ops::Deref for CbPtr<T> {
+    type Target = Retained<T>;
+
+    fn deref(&self) -> &Retained<T> {
+        &self.0
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn authorization() -> RawStatus {
+    raw_from_authorization(unsafe { CBManager::authorization_class() }.0)
+}
+
+#[cfg(target_vendor = "apple")]
+fn central_manager() -> CbPtr<CBCentralManager> {
+    // SAFETY: a nil delegate and queue are allowed; the manager only exists to make CoreBluetooth ask.
+    let manager =
+        unsafe { CBCentralManager::initWithDelegate_queue(CBCentralManager::alloc(), None, None) };
+    CbPtr(manager)
+}
+
+#[cfg(target_vendor = "apple")]
+struct AppleRouter;
+
+#[cfg(target_vendor = "apple")]
+impl AppleRaw for AppleRouter {
+    fn raw_status(
+        &self,
+        kind: Permission,
+    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
+        if kind != Permission::Bluetooth {
+            return unavailable();
+        }
+        Box::pin(async move { Ok(authorization()) })
+    }
+
+    fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
+        if kind != Permission::Bluetooth {
+            return unavailable();
+        }
+        Box::pin(async move {
+            let current = authorization();
+            if current != RawStatus::NotDetermined {
+                return Ok(current);
+            }
+            let _manager = central_manager();
+            let started = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(PROMPT_POLL).await;
+                let current = authorization();
+                if current != RawStatus::NotDetermined {
+                    return Ok(current);
+                }
+                if started.elapsed() >= PROMPT_TIMEOUT {
+                    return Err(PermissionsError::new(ErrorKind::Timeout));
+                }
+            }
+        })
+    }
+
+    fn open_settings(&self, _kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
+        unavailable()
+    }
+}
+
 fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsError>> {
     Box::pin(ready(Err(PermissionsError::new(
         ErrorKind::BridgeUnavailable,
@@ -108,7 +212,14 @@ fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, PermissionsErro
 }
 
 pub fn default_backend() -> Arc<dyn PermissionBackend> {
-    Arc::new(AppleBridge::new(NshHostRaw))
+    #[cfg(target_vendor = "apple")]
+    {
+        Arc::new(AppleBridge::new(AppleRouter))
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        Arc::new(AppleBridge::new(NshHostRaw))
+    }
 }
 
 #[cfg(test)]
@@ -240,10 +351,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn apple_bluetooth_maps_authorization_statuses() {
+        assert_eq!(raw_from_authorization(0), RawStatus::NotDetermined);
+        assert_eq!(raw_from_authorization(1), RawStatus::Restricted);
+        assert_eq!(raw_from_authorization(2), RawStatus::Denied);
+        assert_eq!(raw_from_authorization(3), RawStatus::Granted);
+        assert_eq!(raw_from_authorization(-1), RawStatus::NotDetermined);
+        assert_eq!(raw_from_authorization(4), RawStatus::NotDetermined);
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test]
+    async fn apple_bluetooth_check_does_not_prompt() {
+        let backend = default_backend();
+        let answer = backend.check(Permission::Bluetooth).await;
+        assert!(
+            answer.is_ok(),
+            "check must answer without an error: {answer:?}"
+        );
+        assert_eq!(
+            backend
+                .open_settings(Permission::Bluetooth)
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::BridgeUnavailable
+        );
+    }
+
     #[tokio::test]
     async fn ios_missing_bridge_is_never_silent_denial() {
         let backend = default_backend();
-        for kind in EVERY_KIND {
+        for kind in EVERY_KIND
+            .into_iter()
+            .filter(|kind| *kind != Permission::Bluetooth)
+        {
             let check = backend.check(kind).await.unwrap_err();
             assert_eq!(check.kind(), ErrorKind::BridgeUnavailable, "{kind:?}");
             assert_eq!(check.code(), "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
