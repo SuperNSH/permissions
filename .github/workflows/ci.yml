@@ -65,7 +65,7 @@ jobs:
       - run: scripts/publish-crates.sh verify
       - name: Install NSH
         env:
-          NSH_VERSION: v0.8.0
+          NSH_VERSION: v0.8.1
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install NSH
         env:
-          NSH_VERSION: v0.8.0
+          NSH_VERSION: v0.8.1
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
