@@ -7,6 +7,7 @@ use crate::{
     status::{Status, status_wire_name},
 };
 
+/// Native permission handle exposed to TypeScript and TSX.
 #[class]
 pub struct NativePermissions {
     permissions: Permissions,
@@ -14,12 +15,14 @@ pub struct NativePermissions {
 
 #[class]
 impl NativePermissions {
+    /// Creates a new native permissions handle.
     pub fn new() -> NativePermissions {
         NativePermissions {
             permissions: Permissions::new(),
         }
     }
 
+    /// Checks the current status of a permission without prompting.
     pub async fn check(this: Instance<Self>, kind: String) -> Result<String, JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;
@@ -27,6 +30,7 @@ impl NativePermissions {
         Ok(status_name(status))
     }
 
+    /// Prompts the user for a permission if allowed by the host OS.
     pub async fn request(this: Instance<Self>, kind: String) -> Result<String, JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;
@@ -34,6 +38,7 @@ impl NativePermissions {
         Ok(status_name(status))
     }
 
+    /// Opens the OS settings page for this application or permission.
     pub async fn open_settings(this: Instance<Self>, kind: String) -> Result<(), JsError> {
         let permissions = this.with(|native| native.permissions.clone());
         let kind = to_kind(&kind)?;

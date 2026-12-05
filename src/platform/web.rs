@@ -100,7 +100,8 @@ fn web_name(kind: Permission) -> &'static str {
 
 #[cfg(target_arch = "wasm32")]
 fn notification_raw_state() -> Result<RawState, PermissionsError> {
-    let window = web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
+    let window =
+        web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
     if Reflect::get(&window, &"Notification".into())
         .ok()
         .is_none_or(|v| v.is_undefined() || v.is_null())
@@ -117,7 +118,8 @@ fn notification_raw_state() -> Result<RawState, PermissionsError> {
 
 #[cfg(target_arch = "wasm32")]
 async fn query_browser(kind: Permission) -> Result<RawState, PermissionsError> {
-    let window = web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
+    let window =
+        web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
     let navigator = window.navigator();
     if let Ok(permissions) = navigator.permissions() {
         let desc = Object::new();
@@ -171,7 +173,8 @@ async fn query_browser(kind: Permission) -> Result<RawState, PermissionsError> {
 
 #[cfg(target_arch = "wasm32")]
 async fn request_browser(kind: Permission) -> Result<RawState, PermissionsError> {
-    let window = web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
+    let window =
+        web_sys::window().ok_or_else(|| PermissionsError::new(ErrorKind::UnsupportedPlatform))?;
     let navigator = window.navigator();
     match kind {
         Permission::Notifications => {
@@ -233,7 +236,11 @@ async fn request_browser(kind: Permission) -> Result<RawState, PermissionsError>
             let slot = Arc::new(Mutex::new(Some(sender)));
             let ok_slot = Arc::clone(&slot);
             let on_ok = Closure::<dyn FnMut(JsValue)>::new(move |_pos: JsValue| {
-                if let Some(tx) = ok_slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                if let Some(tx) = ok_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
                     let _ = tx.send(RawState::Granted);
                 }
             });

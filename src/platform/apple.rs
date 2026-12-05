@@ -15,17 +15,21 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 #[cfg(target_vendor = "apple")]
 use objc2::{
-    AnyThread, MainThreadMarker, define_class, msg_send,
+    AnyThread, define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol},
     sel,
 };
-#[cfg(target_vendor = "macos")]
+#[cfg(target_os = "ios")]
+use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSWorkspace;
 #[cfg(target_vendor = "apple")]
 use objc2_core_bluetooth::{CBCentralManager, CBManager};
 #[cfg(target_vendor = "apple")]
-use objc2_foundation::{NSBundle, NSDate, NSError, NSOperationQueue, NSString, NSURL, NSUserDefaults};
+use objc2_foundation::{
+    NSBundle, NSDate, NSError, NSOperationQueue, NSString, NSURL, NSUserDefaults,
+};
 #[cfg(target_os = "ios")]
 use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
 #[cfg(target_vendor = "apple")]
@@ -628,11 +632,7 @@ fn read_location_status(kind: Permission) -> Result<RawStatus, PermissionsError>
         return Err(PermissionsError::new(ErrorKind::ServiceDisabled));
     }
     let status: i32 = unsafe { msg_send![cls, authorizationStatus] };
-    Ok(raw_from_location(
-        kind,
-        status,
-        location_always_requested(),
-    ))
+    Ok(raw_from_location(kind, status, location_always_requested()))
 }
 
 #[cfg(target_vendor = "apple")]
@@ -699,7 +699,9 @@ define_class!(
 );
 
 #[cfg(target_vendor = "apple")]
-fn location_prompt(kind: Permission) -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
+fn location_prompt(
+    kind: Permission,
+) -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
     let keys: &[&str] = match kind {
         Permission::LocationAlways => &[
             "NSLocationAlwaysAndWhenInUseUsageDescription",
@@ -944,7 +946,9 @@ fn event_kit_status(kind: Permission) -> Result<RawStatus, PermissionsError> {
 }
 
 #[cfg(target_vendor = "apple")]
-fn event_kit_prompt(kind: Permission) -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
+fn event_kit_prompt(
+    kind: Permission,
+) -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
     let keys: &[&str] = if kind == Permission::Reminders {
         &[
             "NSRemindersFullAccessUsageDescription",
@@ -983,8 +987,7 @@ fn event_kit_prompt(kind: Permission) -> BackendFuture<'static, Result<RawStatus
     unsafe {
         let store: Retained<AnyObject> = msg_send![cls, new];
         if kind == Permission::Reminders {
-            let modern: bool =
-                msg_send![&*store, respondsToSelector: sel!(requestFullAccessToRemindersWithCompletion:)];
+            let modern: bool = msg_send![&*store, respondsToSelector: sel!(requestFullAccessToRemindersWithCompletion:)];
             if modern {
                 let _: () =
                     msg_send![&*store, requestFullAccessToRemindersWithCompletion: &*handler];
@@ -996,8 +999,7 @@ fn event_kit_prompt(kind: Permission) -> BackendFuture<'static, Result<RawStatus
                 ];
             }
         } else {
-            let modern: bool =
-                msg_send![&*store, respondsToSelector: sel!(requestFullAccessToEventsWithCompletion:)];
+            let modern: bool = msg_send![&*store, respondsToSelector: sel!(requestFullAccessToEventsWithCompletion:)];
             if modern {
                 let _: () = msg_send![&*store, requestFullAccessToEventsWithCompletion: &*handler];
             } else {
@@ -1176,7 +1178,9 @@ fn att_prompt() -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
 }
 
 #[cfg(target_os = "ios")]
-fn open_platform_settings(_kind: Permission) -> BackendFuture<'static, Result<(), PermissionsError>> {
+fn open_platform_settings(
+    _kind: Permission,
+) -> BackendFuture<'static, Result<(), PermissionsError>> {
     let (sender, receiver) = oneshot::channel();
     let slot = Arc::new(Mutex::new(Some(sender)));
     DispatchQueue::main().exec_async(move || {
@@ -1252,7 +1256,9 @@ fn macos_settings_url(kind: Permission) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-fn open_platform_settings(kind: Permission) -> BackendFuture<'static, Result<(), PermissionsError>> {
+fn open_platform_settings(
+    kind: Permission,
+) -> BackendFuture<'static, Result<(), PermissionsError>> {
     let url_str = NSString::from_str(macos_settings_url(kind));
     let Some(url) = NSURL::URLWithString(&url_str) else {
         return Box::pin(ready(Err(PermissionsError::new(ErrorKind::Backend))));
@@ -1276,9 +1282,7 @@ impl AppleRaw for AppleRouter {
     ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
         match kind {
             Permission::Camera | Permission::Microphone => Box::pin(ready(av_status(kind))),
-            Permission::Photos | Permission::PhotosAddOnly => {
-                Box::pin(ready(photos_status(kind)))
-            }
+            Permission::Photos | Permission::PhotosAddOnly => Box::pin(ready(photos_status(kind))),
             Permission::Location | Permission::LocationAlways | Permission::LocationWhenInUse => {
                 run_blocking(move || read_location_status(kind))
             }

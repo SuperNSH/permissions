@@ -1,4 +1,7 @@
-use std::{future::ready, sync::Arc};
+use std::sync::Arc;
+
+#[cfg(any(not(target_os = "android"), test))]
+use std::future::ready;
 
 #[cfg(target_os = "android")]
 use std::{
@@ -692,7 +695,10 @@ fn manifest_permissions(env: &mut Env<'_>) -> Result<Vec<String>, PermissionsErr
 }
 
 #[cfg(target_os = "android")]
-fn notifications_enabled(env: &mut Env<'_>, context: &JObject<'_>) -> Result<bool, PermissionsError> {
+fn notifications_enabled(
+    env: &mut Env<'_>,
+    context: &JObject<'_>,
+) -> Result<bool, PermissionsError> {
     if sdk_int(env)? < SDK_WITH_NOTIFICATION_ENABLED_API {
         return Ok(true);
     }
@@ -926,8 +932,7 @@ fn launch_settings(env: &mut Env<'_>, kind: Permission) -> Result<(), Permission
             jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
             &[JValue::Object(&action)],
         )?;
-        let key: JObject<'_> =
-            JString::from_str(env, "android.provider.extra.APP_PACKAGE")?.into();
+        let key: JObject<'_> = JString::from_str(env, "android.provider.extra.APP_PACKAGE")?.into();
         env.call_method(
             &intent,
             jni_str!("putExtra"),
@@ -1278,7 +1283,10 @@ mod tests {
         .map(str::to_owned)
         .collect();
 
-        assert_eq!(runtime_permissions(Permission::Camera, 35, 35, &all), [CAMERA]);
+        assert_eq!(
+            runtime_permissions(Permission::Camera, 35, 35, &all),
+            [CAMERA]
+        );
         assert_eq!(
             runtime_permissions(Permission::Microphone, 35, 35, &all),
             [RECORD_AUDIO]
@@ -1292,7 +1300,12 @@ mod tests {
             [READ_MEDIA_IMAGES]
         );
         assert_eq!(
-            runtime_permissions(Permission::Photos, 32, 32, &[READ_EXTERNAL_STORAGE.to_owned()]),
+            runtime_permissions(
+                Permission::Photos,
+                32,
+                32,
+                &[READ_EXTERNAL_STORAGE.to_owned()]
+            ),
             [READ_EXTERNAL_STORAGE]
         );
         assert_eq!(
@@ -1326,8 +1339,18 @@ mod tests {
         );
         assert!(is_declared_in_manifest(Permission::Camera, 35, 35, &all));
         assert!(!is_declared_in_manifest(Permission::Camera, 35, 35, &[]));
-        assert!(is_declared_in_manifest(Permission::Notifications, 32, 32, &[]));
-        assert!(!is_declared_in_manifest(Permission::Notifications, 33, 33, &[]));
+        assert!(is_declared_in_manifest(
+            Permission::Notifications,
+            32,
+            32,
+            &[]
+        ));
+        assert!(!is_declared_in_manifest(
+            Permission::Notifications,
+            33,
+            33,
+            &[]
+        ));
     }
 
     #[test]
@@ -1658,7 +1681,11 @@ mod tests {
             script.answer = Status::Restricted;
         });
         assert_eq!(
-            backend.request(Permission::Camera).await.unwrap_err().kind(),
+            backend
+                .request(Permission::Camera)
+                .await
+                .unwrap_err()
+                .kind(),
             ErrorKind::Backend
         );
     }

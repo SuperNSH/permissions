@@ -1,4 +1,7 @@
-use std::{future::ready, sync::Arc};
+use std::sync::Arc;
+
+#[cfg(any(not(target_os = "windows"), test))]
+use std::future::ready;
 
 #[cfg(target_os = "windows")]
 use std::thread;
@@ -29,7 +32,6 @@ use crate::{
     status::Status,
 };
 
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RawStatus {
     Granted,
@@ -166,13 +168,19 @@ fn settings_uri(kind: Permission) -> PCWSTR {
 fn consent_subkey(kind: Permission) -> PCWSTR {
     match kind {
         Permission::Camera => {
-            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam")
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
+            )
         }
         Permission::Microphone => {
-            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone")
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            )
         }
         Permission::Location => {
-            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location")
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
+            )
         }
         _ => w!(""),
     }
@@ -266,8 +274,10 @@ fn check_raw_status(kind: Permission, prompt: bool) -> Result<RawStatus, Permiss
             match operation.join() {
                 Ok(AppCapabilityAccessStatus::Allowed) => Ok(RawStatus::Granted),
                 Ok(_) => Ok(RawStatus::Denied),
-                Err(err) => Err(PermissionsError::new(ErrorKind::Backend)
-                    .with_status(i64::from(err.code().0))),
+                Err(err) => {
+                    Err(PermissionsError::new(ErrorKind::Backend)
+                        .with_status(i64::from(err.code().0)))
+                }
             }
         }
         AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem => {
