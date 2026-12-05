@@ -24,7 +24,7 @@ use crate::{
     status::Status,
 };
 
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg_attr(not(any(target_arch = "wasm32", test)), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RawState {
     Prompt,

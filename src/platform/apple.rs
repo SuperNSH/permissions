@@ -13,6 +13,8 @@ use std::{
 use block2::RcBlock;
 #[cfg(target_vendor = "apple")]
 use dispatch2::DispatchQueue;
+#[cfg(target_os = "ios")]
+use objc2::MainThreadMarker;
 #[cfg(target_vendor = "apple")]
 use objc2::{
     AnyThread, define_class, msg_send,
@@ -20,8 +22,6 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol},
     sel,
 };
-#[cfg(target_os = "ios")]
-use objc2::MainThreadMarker;
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSWorkspace;
 #[cfg(target_vendor = "apple")]
@@ -42,7 +42,7 @@ use crate::{
     status::Status,
 };
 
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", test)), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RawStatus {
     NotDetermined,

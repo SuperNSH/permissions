@@ -12,7 +12,8 @@ use tokio::sync::oneshot;
 use windows::{
     Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus},
     Win32::{
-        Foundation::ERROR_SUCCESS,
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+        Storage::Packaging::Appx::GetCurrentPackageFullName,
         System::{
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
@@ -32,6 +33,7 @@ use crate::{
     status::Status,
 };
 
+#[cfg_attr(not(any(target_os = "windows", test)), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RawStatus {
     Granted,
@@ -233,16 +235,20 @@ fn read_reg_dword(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
 }
 
 #[cfg(target_os = "windows")]
-fn check_privacy_enabled(kind: Permission) -> Result<bool, PermissionsError> {
-    let subkey = consent_subkey(kind);
+fn is_consent_denied(subkey: PCWSTR) -> bool {
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         if let Some(val) = read_reg_string(root, subkey, w!("Value"))
             && val.eq_ignore_ascii_case("Deny")
         {
-            return Ok(false);
+            return true;
         }
     }
-    Ok(true)
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn check_privacy_enabled(kind: Permission) -> Result<bool, PermissionsError> {
+    Ok(!is_consent_denied(consent_subkey(kind)))
 }
 
 #[cfg(target_os = "windows")]
@@ -253,7 +259,50 @@ fn check_policy_locked(kind: Permission) -> Result<bool, PermissionsError> {
 }
 
 #[cfg(target_os = "windows")]
+fn nonpackaged_consent_subkey(kind: Permission) -> PCWSTR {
+    match kind {
+        Permission::Camera => {
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged"
+            )
+        }
+        Permission::Microphone => {
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"
+            )
+        }
+        Permission::Location => {
+            w!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged"
+            )
+        }
+        _ => w!(""),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_packaged() -> bool {
+    let mut len = 0u32;
+    // SAFETY: `len` is valid for write and `None` queries the required buffer size.
+    let err = unsafe { GetCurrentPackageFullName(&raw mut len, None) };
+    err == ERROR_INSUFFICIENT_BUFFER || err == ERROR_SUCCESS
+}
+
+#[cfg(target_os = "windows")]
+fn consent_store_raw_status(kind: Permission) -> RawStatus {
+    if is_consent_denied(nonpackaged_consent_subkey(kind)) {
+        RawStatus::Denied
+    } else {
+        RawStatus::Granted
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn check_raw_status(kind: Permission, prompt: bool) -> Result<RawStatus, PermissionsError> {
+    if !is_packaged() {
+        // Calling AppCapability::Create without MSIX package identity can access-violate in AppModel.
+        return Ok(consent_store_raw_status(kind));
+    }
     let _com = ComGuard::new_multithreaded();
     let cap_name = HSTRING::from(capability_name(kind));
     let Ok(capability) = AppCapability::Create(&cap_name) else {
@@ -283,17 +332,7 @@ fn check_raw_status(kind: Permission, prompt: bool) -> Result<RawStatus, Permiss
         AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem => {
             Ok(RawStatus::Denied)
         }
-        AppCapabilityAccessStatus::NotDeclaredByApp => {
-            // Unpackaged desktop apps lack an MSIX capability declaration; fall back to ConsentStore.
-            let subkey = consent_subkey(kind);
-            let denied = read_reg_string(HKEY_CURRENT_USER, subkey, w!("Value"))
-                .is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
-            Ok(if denied {
-                RawStatus::Denied
-            } else {
-                RawStatus::Granted
-            })
-        }
+        AppCapabilityAccessStatus::NotDeclaredByApp => Ok(consent_store_raw_status(kind)),
         _ => Ok(RawStatus::Denied),
     }
 }
