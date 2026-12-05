@@ -20,8 +20,9 @@
 <main>
   <h1>nsh-permissions</h1>
   <p>Check, request and open settings for camera, microphone, photos, location, notifications and more.</p>
-  <p><strong>Status: scaffold.</strong> No implementation yet. This page is a status page, not a demo.</p>
-  <p class="muted">Planned approach and edge cases: <a href="https://github.com/SuperNSH/permissions/blob/master/docs/brief.md">docs/brief.md</a>.</p>
+  <p><strong>Status: 0.2.1 released; Bluetooth implemented on Apple and Android.</strong> <code>check</code> reads CoreBluetooth's authorization on Apple and <code>checkSelfPermission</code> plus the manifest on Android without prompting; <code>request</code> is the only path that can show a dialog, through a CoreBluetooth central manager on Apple or the runtime Bluetooth permissions on Android. All other kinds remain host-gated in this release: their production bridges answer <code>ERR_PERMISSIONS_BRIDGE_UNAVAILABLE</code> until the NSH host integration lands. No real radio or device prompt has been exercised; CI compiles and tests the bridges but cannot show a device answering. This page is a status page, not a demo.</p>
+  <p class="muted">Verified by <a href="https://github.com/SuperNSH/permissions/actions/runs/47448545315">CI run 47448545315</a>, green on every job for 0.2.1; the Bluetooth tests first passed in <a href="https://github.com/SuperNSH/permissions/actions/runs/47423588303">run 47423588303</a>. Published on crates.io as <a href="https://crates.io/crates/nsh-permissions/0.2.1">nsh-permissions 0.2.1</a>.</p>
+  <p class="muted">Approach and edge cases: <a href="https://github.com/SuperNSH/permissions/blob/master/docs/brief.md">docs/brief.md</a>.</p>
   <p class="muted">Feature status: <a href="https://github.com/SuperNSH/permissions/blob/master/docs/parity.md">docs/parity.md</a>.</p>
   <p class="muted">Source: <a href="https://github.com/SuperNSH/permissions">SuperNSH/permissions</a>.</p>
 </main>
