@@ -1,10 +1,56 @@
-[workspace]
-members = ["crates/nsh-permissions"]
-resolver = "3"
-
-[workspace.package]
+[package]
+name = "nsh-permissions"
+description = "Check, request and open settings for camera, microphone, photos, location, notifications and more."
 version = "0.2.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/SuperNSH/permissions"
 authors = ["hmziqrs"]
+readme = "README.md"
+keywords = ["nshm", "nsh", "permissions", "runtime", "mobile"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**"]
+
+[workspace]
+exclude = ["examples"]
+resolver = "3"
+
+[lib]
+name = "nsh_permissions"
+path = "src/lib.rs"
+
+[dependencies]
+nsh-core = "0.8.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-core-bluetooth = { version = "0.3.2", default-features = false, features = ["std", "CBManager", "CBCentralManager", "dispatch2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDate", "NSError", "NSOperation", "NSString", "NSURL", "NSUserDefaults"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIApplication", "block2"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+libc = "0.2.191"
+ndk-context = "0.1.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Security_Authorization_AppCapabilityAccess", "Win32_Foundation", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-future = { version = "0.3.2", features = ["std"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Geolocation", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Notification", "NotificationPermission", "PermissionState", "PermissionStatus", "Permissions", "Position", "PositionError", "Window"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "macros"] }
