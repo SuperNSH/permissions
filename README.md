@@ -97,9 +97,17 @@ function App() {
 mount(App);
 ```
 
-**iOS and macOS need usage descriptions before a prompt can show.** The crate declares a default usage description for every kind that needs one through `[package.metadata.nsh]`; `examples/demo/nsh.json` overrides the wording. An app that wants its own text sets the same keys in its `nsh.json`.
+**iOS and macOS need usage descriptions before a prompt can show.** The app declares them in its `nsh.json` `ios.infoPlist` / `macos.infoPlist`; `examples/demo/nsh.json` has the full set, and a prompt with no key returns `ERR_PERMISSIONS_BACKEND`.
 
-**Android reads the app's manifest.** The crate declares the permissions its supported kinds need; a kind the app's manifest does not declare resolves `permanentlyDenied` without a dialog.
+**Android reads the app's manifest.** Declare the permissions for the kinds the app uses under `android.permissions`; a kind the manifest does not declare resolves `permanentlyDenied` without a dialog. `examples/demo/nsh.json` declares the ones its screen uses:
+
+```json
+{
+  "android": {
+    "permissions": ["android.permission.CAMERA", "android.permission.RECORD_AUDIO"]
+  }
+}
+```
 
 ## Platforms
 
