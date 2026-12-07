@@ -2,11 +2,11 @@
 
 One row per public API item of Flutter's `permission_handler` 13.0.2 (platform interface 4.4.1) and `react-native-permissions` 5.6.3, both read from `.refs/` on 2026-11-09, and what this library does with it. Section 1 is our own API, the yardstick for every row below.
 
-Verified by CI: run 47886626729 on master (https://github.com/SuperNSH/permissions/actions/runs/47886626729) is green on every job: `format`; `rust` on ubuntu, macos and windows (clippy `-D warnings` and the crate plus `examples/rust-app` tests); `package` (`publish-crates.sh verify` and `check-nsh-add.sh`); `check` for aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android and wasm32-unknown-unknown; `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test` including `tests/app.test.tsx`); and, on master, the nine demo builds, the `latest` release and Pages. What no run can show is a device answering: see section 4.
+Verified by CI: the baseline master run 47886626729 (https://github.com/SuperNSH/permissions/actions/runs/47886626729) is green on every job: `format`; `rust` on ubuntu, macos and windows (clippy `-D warnings` and the crate plus `examples/rust-app` tests); `package` (`publish-crates.sh verify` and `check-nsh-add.sh`); `check` for aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android and wasm32-unknown-unknown; `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test` including `tests/app.test.tsx`); and, on master, the nine demo builds, the `latest` release and Pages. What no run can show is a device answering: see section 4.
 
 Status words:
 
-- **Implemented (CI green)**: coded, with the named test passing in run 47886626729. Each platform's supported kinds call the OS APIs directly; the mapping rules are tested against scripted seams. No CI runner has a device or shows a real permission prompt, so the end-to-end platform answer is unverified. A missing bridge, or a prompt with no usage description, is a coded error, never a silent `denied`.
+- **Implemented (CI green)**: coded, with the named test in the suite; the baseline run 47886626729 was green. Each platform's supported kinds call the OS APIs directly; the mapping rules are tested against scripted seams. No CI runner has a device or shows a real permission prompt, so the end-to-end platform answer is unverified. A missing bridge, or a prompt with no usage description, is a coded error, never a silent `denied`.
 - **Not this release**: out of scope; section 4 says why and what stands in.
 - **Not applicable**: no counterpart in our API; the row says why.
 
