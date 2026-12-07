@@ -1082,7 +1082,6 @@ impl<R: AndroidRaw> AndroidBridge<R> {
         if self.raw.granted(kind).await? {
             return Ok(Status::Granted);
         }
-        self.raw.rationale(kind).await?;
         Ok(Status::Denied)
     }
 
