@@ -2,7 +2,7 @@
 
 Check, request and open settings for camera, microphone, photos, location, notifications and more.
 
-Part of the [Native Shell](https://nsh.dev) (NSH) capability set. Unified root layout matching `nsh-biometrics` and `supernsh-icons`: Rust crate and TSX exports at the repository root, examples in `examples/`, docs in `docs/`, and CI on GitHub Actions.
+Part of the [Native Shell](https://nsh.dev) (NSH) capability set. Rust and TSX exports live at the repository root, with examples under `examples/`.
 
 ## Install
 
@@ -14,13 +14,100 @@ nsh add nsh-permissions
 
 Requires NSH 0.8.1 or later. TSX code imports from `nsh-permissions`, `nsh-permissions/rust`, and `nsh-permissions/memory`.
 
+## Try the demo
+
+The demo in `examples/demo` checks, requests and opens settings for a representative set of kinds. Open it on the web at https://supernsh.github.io/permissions/, or download a build of the latest `master`:
+
+| Platform | Download |
+|---|---|
+| macOS (Apple silicon) | [permissions-demo-macos-arm64.zip](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-macos-arm64.zip) |
+| macOS (Intel) | [permissions-demo-macos-x86_64.zip](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-macos-x86_64.zip) |
+| Linux x86_64 | [permissions-demo-linux-x86_64.tar.gz](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-linux-x86_64.tar.gz) |
+| Linux arm64 | [permissions-demo-linux-arm64.tar.gz](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-linux-arm64.tar.gz) |
+| Windows x86_64 | [permissions-demo-windows-x86_64.zip](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-windows-x86_64.zip) |
+| Windows arm64 | [permissions-demo-windows-arm64.zip](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-windows-arm64.zip) |
+| iOS simulator | [permissions-demo-ios-simulator.zip](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-ios-simulator.zip) |
+| Android (arm64) | [permissions-demo-android.apk](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-android.apk) |
+| Web (static site) | [permissions-demo-web.tar.gz](https://github.com/SuperNSH/permissions/releases/latest/download/permissions-demo-web.tar.gz) |
+
+- **macOS:** the app is signed ad hoc, not notarized, and needs macOS 14 or later. Clear the download quarantine before opening it: `xattr -dr com.apple.quarantine <the unzipped .app>`.
+- **iOS simulator:** an arm64 simulator build, so it needs Xcode with an iOS simulator runtime on an Apple silicon Mac. Unzip it and install it on a booted simulator with `xcrun simctl install booted <the unzipped .app>`.
+
+`examples/tsx-app` holds the TSX test suite, and `examples/rust-app` holds the Rust example and headless test.
+
+## Install and use it in Rust
+
+Add the crate to `Cargo.toml`:
+
+```toml
+[dependencies]
+nsh-permissions = "0.2"
+```
+
+```rust
+use nsh_permissions::{Permission, Permissions, PermissionsError, Status};
+
+async fn camera_status(permissions: &Permissions) -> Result<Status, PermissionsError> {
+    permissions.check(Permission::Camera).await
+}
+```
+
+Match on `error.code()` for the cases an app handles, such as `ERR_PERMISSIONS_IN_PROGRESS` or `ERR_PERMISSIONS_TIMEOUT`.
+
+## Install and use it in TSX
+
+After `nsh add nsh-permissions`, import as below. From a local checkout instead, add a path dependency in the app's `nsh.json`:
+
+```json
+{
+  "name": "My app",
+  "id": "com.example.app",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "dependencies": {
+    "nsh-permissions": { "path": "path/to/permissions" }
+  }
+}
+```
+
+```tsx
+import { mount, Text, View } from "nsh";
+import { Permissions, PermissionsError } from "nsh-permissions";
+
+const permissions = new Permissions();
+
+function App() {
+  const check = () => {
+    permissions.check("camera").then(
+      (status) => console.log(status),
+      (error: unknown) =>
+        console.log(error instanceof PermissionsError ? error.code : "unknown error"),
+    );
+  };
+  return (
+    <View class="flex-1 p-4">
+      <Text role="button" onPress={check} class="rounded-(--radius) bg-muted px-3 py-2">
+        Check camera
+      </Text>
+    </View>
+  );
+}
+
+mount(App);
+```
+
+**iOS and macOS need usage descriptions before a prompt can show.** The crate declares a default usage description for every kind that needs one through `[package.metadata.nsh]`; `examples/demo/nsh.json` overrides the wording. An app that wants its own text sets the same keys in its `nsh.json`.
+
+**Android reads the app's manifest.** The crate declares the permissions its supported kinds need; a kind the app's manifest does not declare resolves `permanentlyDenied` without a dialog.
+
 ## Platforms
 
 Every supported permission kind calls native platform APIs directly; unsupported kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` immediately:
 
-- **Apple (iOS and macOS):** `AVFoundation` (`camera`, `microphone`), `Photos` (`photos`, `photosAddOnly`), `CoreLocation` (`location`, `locationAlways`, `locationWhenInUse`), `UserNotifications` (`notifications`), `CoreBluetooth` (`bluetooth`), `Speech` (`speech`), `EventKit` (`calendar`, `reminders`), `Contacts` (`contacts`), `CoreMotion` (`motion`, iOS), `MediaPlayer` (`mediaLibrary`, iOS), `AppTrackingTransparency` (`appTrackingTransparency`), plus `open_settings` via `UIApplication` (iOS) and `NSWorkspace` (macOS).
+- **Apple (iOS and macOS):** `AVFoundation` (`camera`, `microphone`), `Photos` (`photos`, `photosAddOnly`), `CoreLocation` (`location`, `locationAlways`, `locationWhenInUse`), `UserNotifications` (`notifications`), `CoreBluetooth` (`bluetooth`), `Speech` (`speech`), `EventKit` (`calendar`, `reminders`), `Contacts` (`contacts`), `CoreMotion` (`motion`, iOS), `MediaPlayer` (`mediaLibrary`, iOS), `AppTrackingTransparency` (`appTrackingTransparency`, iOS), plus `open_settings` via `UIApplication` (iOS) and `NSWorkspace` (macOS).
 - **Android:** pure JNI runtime checks, `PackageManager` manifest inspection, `shouldShowRequestPermissionRationale`, `Activity.requestPermissions` with window-focus polling, and `Settings` intents (`open_settings`) across all 13 Android-supported kinds (`camera`, `microphone`, `photos`, `location`, `locationAlways`, `locationWhenInUse`, `notifications`, `bluetooth`, `speech`, `calendar`, `contacts`, `motion`, `mediaLibrary`); `photosAddOnly`, `reminders`, and `appTrackingTransparency` return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
-- **Windows:** `AppCapability` + Windows Registry `ConsentStore` / `AppPrivacy` policy checks and `ShellExecuteW` `ms-settings:` URIs for `camera`, `microphone`, and `location`; the other 13 kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
+- **Windows:** `AppCapability` (including `RequestAccessAsync` when Windows asks for a per-call prompt) + Windows Registry `ConsentStore` / `AppPrivacy` policy checks and `ShellExecuteW` `ms-settings:` URIs for `camera`, `microphone`, and `location`; the other 13 kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
 - **Linux:** every kind returns `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` (no desktop permission broker).
 - **Web (`wasm32` & TSX):** `navigator.permissions.query`, `Notification`, `MediaDevices.getUserMedia`, `Geolocation`, and `DeviceMotionEvent` for `camera`, `microphone`, `location`, `notifications`, and `motion`; the other 11 kinds and `open_settings` return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
 
@@ -35,9 +122,18 @@ Every supported permission kind calls native platform APIs directly; unsupported
 
 ## Checks
 
-GitHub Actions compiles and tests every change (`format`, `rust` across Linux/macOS/Windows, `package` with `scripts/check-nsh-add.sh`, `cross-check` for iOS/iOS-sim/Android/wasm, `typescript`, and `demo` packaging). Nothing builds on a developer's machine.
+GitHub Actions compiles and tests every change: `format`; `rust` on Linux, macOS and Windows (clippy with `-D warnings`, then the crate and `examples/rust-app` tests); `package` with `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`; `cross-check` for iOS, the iOS simulator, Android and wasm; `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test`, and the demo check); and, on `master`, the demo for all 9 targets, the `latest` release, and the Pages deployment.
 
-## Licence
+CI compiles every target and runs each platform mapping test against a scripted seam. It does not show a system prompt, run on a device, or exercise Android manifest merging on a device; those are the platform's behaviour, not something a runner can answer.
+
+## Docs
+
+- [docs/brief.md](docs/brief.md): the problem and the options considered.
+- [docs/goals.md](docs/goals.md): the contract, error codes, support matrix and edge cases.
+- [docs/parity.md](docs/parity.md): the row-by-row comparison with `permission_handler` and `react-native-permissions`.
+- [docs/decisions.md](docs/decisions.md): the choices and why.
+
+## License
 
 MIT. See [LICENSE](LICENSE).
 
