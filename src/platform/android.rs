@@ -86,8 +86,6 @@ const READ_CONTACTS: &str = "android.permission.READ_CONTACTS";
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const WRITE_CONTACTS: &str = "android.permission.WRITE_CONTACTS";
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
-const GET_ACCOUNTS: &str = "android.permission.GET_ACCOUNTS";
-#[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const BODY_SENSORS: &str = "android.permission.BODY_SENSORS";
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const ACTIVITY_RECOGNITION: &str = "android.permission.ACTIVITY_RECOGNITION";
@@ -174,7 +172,7 @@ fn is_declared_in_manifest(
             !declared_subset(&[READ_CALENDAR, WRITE_CALENDAR], manifest).is_empty()
         }
         Permission::Contacts => {
-            !declared_subset(&[READ_CONTACTS, WRITE_CONTACTS, GET_ACCOUNTS], manifest).is_empty()
+            !declared_subset(&[READ_CONTACTS, WRITE_CONTACTS], manifest).is_empty()
         }
         Permission::Motion => {
             if api >= SDK_WITH_ACTIVITY_RECOGNITION {
@@ -244,9 +242,7 @@ fn runtime_permissions(
             }
         }
         Permission::Calendar => declared_subset(&[READ_CALENDAR, WRITE_CALENDAR], manifest),
-        Permission::Contacts => {
-            declared_subset(&[READ_CONTACTS, WRITE_CONTACTS, GET_ACCOUNTS], manifest)
-        }
+        Permission::Contacts => declared_subset(&[READ_CONTACTS, WRITE_CONTACTS], manifest),
         Permission::Motion => {
             if api >= SDK_WITH_ACTIVITY_RECOGNITION {
                 declared_subset(&[BODY_SENSORS, ACTIVITY_RECOGNITION], manifest)
@@ -1082,7 +1078,6 @@ impl<R: AndroidRaw> AndroidBridge<R> {
         if self.raw.granted(kind).await? {
             return Ok(Status::Granted);
         }
-        self.raw.rationale(kind).await?;
         Ok(Status::Denied)
     }
 
@@ -1354,6 +1349,28 @@ mod tests {
     }
 
     #[test]
+    fn android_contacts_need_a_contacts_permission() {
+        let accounts = vec!["android.permission.GET_ACCOUNTS".to_owned()];
+        assert!(
+            !is_declared_in_manifest(Permission::Contacts, 35, 35, &accounts),
+            "GET_ACCOUNTS is not a contacts permission"
+        );
+        assert!(runtime_permissions(Permission::Contacts, 35, 35, &accounts).is_empty());
+
+        let contacts = vec![READ_CONTACTS.to_owned(), WRITE_CONTACTS.to_owned()];
+        assert!(is_declared_in_manifest(
+            Permission::Contacts,
+            35,
+            35,
+            &contacts
+        ));
+        assert_eq!(
+            runtime_permissions(Permission::Contacts, 35, 35, &contacts),
+            [READ_CONTACTS, WRITE_CONTACTS]
+        );
+    }
+
+    #[test]
     fn android_bluetooth_missing_permissions_are_the_ungranted() {
         let required = bluetooth_permissions(35, 35);
         assert_eq!(
@@ -1618,6 +1635,23 @@ mod tests {
             0,
             "no runtime notification permission exists to ask for"
         );
+    }
+
+    #[tokio::test]
+    async fn android_legacy_notifications_disabled_are_permanent() {
+        let (backend, dialogs) = bridged(|script| {
+            script.api = SDK_WITH_RUNTIME_NOTIFICATIONS - 1;
+            script.granted = false;
+        });
+        assert_eq!(
+            backend.check(Permission::Notifications).await,
+            Ok(Status::PermanentlyDenied)
+        );
+        assert_eq!(
+            backend.request(Permission::Notifications).await,
+            Ok(Status::PermanentlyDenied)
+        );
+        assert_eq!(started(&dialogs), 0);
     }
 
     #[tokio::test]

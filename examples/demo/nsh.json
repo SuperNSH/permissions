@@ -8,6 +8,27 @@
   "dependencies": {
     "nsh-permissions": { "path": "../.." }
   },
+  "android": {
+    "permissions": [
+      "android.permission.CAMERA",
+      "android.permission.RECORD_AUDIO",
+      "android.permission.READ_MEDIA_IMAGES",
+      "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+      "android.permission.READ_EXTERNAL_STORAGE",
+      "android.permission.ACCESS_FINE_LOCATION",
+      "android.permission.ACCESS_COARSE_LOCATION",
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.BLUETOOTH",
+      "android.permission.BLUETOOTH_ADMIN",
+      "android.permission.BLUETOOTH_SCAN",
+      "android.permission.BLUETOOTH_CONNECT",
+      "android.permission.BLUETOOTH_ADVERTISE",
+      "android.permission.READ_CONTACTS",
+      "android.permission.WRITE_CONTACTS",
+      "android.permission.READ_CALENDAR",
+      "android.permission.WRITE_CALENDAR"
+    ]
+  },
   "ios": {
     "infoPlist": {
       "NSCameraUsageDescription": "The demo checks and requests camera access.",
@@ -24,6 +45,19 @@
       "NSMotionUsageDescription": "The demo checks and requests motion access.",
       "NSAppleMusicUsageDescription": "The demo checks and requests media library access.",
       "NSUserTrackingUsageDescription": "The demo checks and requests tracking authorization."
+    }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "The demo checks and requests camera access.",
+      "NSMicrophoneUsageDescription": "The demo checks and requests microphone access.",
+      "NSPhotoLibraryUsageDescription": "The demo checks and requests photo library access.",
+      "NSPhotoLibraryAddUsageDescription": "The demo checks and requests add-only photo access.",
+      "NSLocationUsageDescription": "The demo checks and requests location access.",
+      "NSLocationWhenInUseUsageDescription": "The demo checks and requests location access.",
+      "NSBluetoothAlwaysUsageDescription": "The demo checks and requests Bluetooth access.",
+      "NSCalendarsUsageDescription": "The demo checks and requests calendar access.",
+      "NSContactsUsageDescription": "The demo checks and requests contacts access."
     }
   }
 }
