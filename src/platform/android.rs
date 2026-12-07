@@ -1638,6 +1638,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn android_legacy_notifications_disabled_are_permanent() {
+        let (backend, dialogs) = bridged(|script| {
+            script.api = SDK_WITH_RUNTIME_NOTIFICATIONS - 1;
+            script.granted = false;
+        });
+        assert_eq!(
+            backend.check(Permission::Notifications).await,
+            Ok(Status::PermanentlyDenied)
+        );
+        assert_eq!(
+            backend.request(Permission::Notifications).await,
+            Ok(Status::PermanentlyDenied)
+        );
+        assert_eq!(started(&dialogs), 0);
+    }
+
+    #[tokio::test]
     async fn android_location_denials_read_the_rationale() {
         let (backend, _dialogs) = bridged(|script| {
             script.granted = false;
