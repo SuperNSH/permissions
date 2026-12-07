@@ -1,0 +1,29 @@
+{
+  "name": "Permissions demo",
+  "id": "dev.supernsh.permissions.demo",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-permissions": { "path": "../.." }
+  },
+  "ios": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "The demo checks and requests camera access.",
+      "NSMicrophoneUsageDescription": "The demo checks and requests microphone access.",
+      "NSPhotoLibraryUsageDescription": "The demo checks and requests photo library access.",
+      "NSPhotoLibraryAddUsageDescription": "The demo checks and requests add-only photo access.",
+      "NSLocationWhenInUseUsageDescription": "The demo checks and requests location access.",
+      "NSLocationAlwaysAndWhenInUseUsageDescription": "The demo checks and requests background location access.",
+      "NSBluetoothAlwaysUsageDescription": "The demo checks and requests Bluetooth access.",
+      "NSSpeechRecognitionUsageDescription": "The demo checks and requests speech recognition access.",
+      "NSCalendarsUsageDescription": "The demo checks and requests calendar access.",
+      "NSContactsUsageDescription": "The demo checks and requests contacts access.",
+      "NSRemindersUsageDescription": "The demo checks and requests reminders access.",
+      "NSMotionUsageDescription": "The demo checks and requests motion access.",
+      "NSAppleMusicUsageDescription": "The demo checks and requests media library access.",
+      "NSUserTrackingUsageDescription": "The demo checks and requests tracking authorization."
+    }
+  }
+}

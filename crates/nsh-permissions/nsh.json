@@ -1,8 +1,0 @@
-{
-  "nsh": ">=0.8.0",
-  "exports": {
-    "nsh-permissions": "tsx/index.ts",
-    "nsh-permissions/rust": "tsx/rust.ts",
-    "nsh-permissions/memory": "tsx/memory.ts"
-  }
-}
