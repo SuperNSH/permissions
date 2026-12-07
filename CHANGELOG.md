@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Every platform's supported permission kinds now call the platform APIs directly instead of a host bridge; unsupported kinds still resolve `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
+- The crate declares the iOS and macOS usage descriptions, macOS sandbox entitlements, and Android manifest permissions its supported kinds need, so `nsh add nsh-permissions` wires them into the app.
+
 ## [0.2.1] - 2026-12-05
 
 - NSH 0.8.1 is now the version this crate is locked and tested against: `Cargo.lock` and CI's `NSH_VERSION` use 0.8.1.
