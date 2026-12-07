@@ -46,5 +46,18 @@
       "NSAppleMusicUsageDescription": "The demo checks and requests media library access.",
       "NSUserTrackingUsageDescription": "The demo checks and requests tracking authorization."
     }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "The demo checks and requests camera access.",
+      "NSMicrophoneUsageDescription": "The demo checks and requests microphone access.",
+      "NSPhotoLibraryUsageDescription": "The demo checks and requests photo library access.",
+      "NSPhotoLibraryAddUsageDescription": "The demo checks and requests add-only photo access.",
+      "NSLocationUsageDescription": "The demo checks and requests location access.",
+      "NSLocationWhenInUseUsageDescription": "The demo checks and requests location access.",
+      "NSBluetoothAlwaysUsageDescription": "The demo checks and requests Bluetooth access.",
+      "NSCalendarsUsageDescription": "The demo checks and requests calendar access.",
+      "NSContactsUsageDescription": "The demo checks and requests contacts access."
+    }
   }
 }
