@@ -1,10 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-09
 
 - Every platform's supported permission kinds now call the platform APIs directly instead of a host bridge; unsupported kinds still resolve `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
 - Require NSH 0.9.
 - The demo declares the Android permissions and the Apple usage descriptions its screen uses, and the README shows where an app declares its own.
+- CI run [48341537548](https://github.com/SuperNSH/permissions/actions/runs/48341537548) passed every Linux, Windows, Android and web job; with GitHub's macOS runners unavailable, the macOS and iOS jobs' commands passed locally on 2026-12-09.
 
 ## [0.2.1] - 2026-12-05
 
