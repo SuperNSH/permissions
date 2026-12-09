@@ -12,7 +12,7 @@ In the app's directory:
 nsh add nsh-permissions
 ```
 
-Requires NSH 0.8.1 or later. TSX code imports from `nsh-permissions`, `nsh-permissions/rust`, and `nsh-permissions/memory`.
+Requires NSH 0.9.0 or later. TSX code imports from `nsh-permissions`, `nsh-permissions/rust`, and `nsh-permissions/memory`.
 
 ## Try the demo
 
