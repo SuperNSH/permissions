@@ -12,7 +12,7 @@ nsh-core = "0.10.0"
 nsh-permissions = { path = "../.." }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.10.0", default-features = false }
+nsh-platform-linux = { version = "0.10.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.0", default-features = false }
