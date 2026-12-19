@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.0] - 2026-12-18
+
+- Require NSH 0.10.1.
+
 ## [0.3.0] - 2026-12-09
 
 - Every platform's supported permission kinds now call the platform APIs directly instead of a host bridge; unsupported kinds still resolve `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
