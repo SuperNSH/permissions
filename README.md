@@ -41,7 +41,7 @@ Add the crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-nsh-permissions = "0.4"
+nsh-permissions = "0.5"
 ```
 
 ```rust
