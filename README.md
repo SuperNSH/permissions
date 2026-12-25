@@ -130,7 +130,7 @@ Every supported permission kind calls native platform APIs directly; unsupported
 
 ## Checks
 
-GitHub Actions compiles and tests every change: `format`; `rust` on Linux, macOS and Windows (clippy with `-D warnings`, then the crate and `examples/rust-app` tests); `package` with `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`; `cross-check` for iOS, the iOS simulator, Android and wasm; `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test`, and the demo check); and, on `master`, the demo for all 9 targets, the `latest` release, and the Pages deployment.
+GitHub Actions compiles and tests every change: `format`; `rust` on Linux, macOS and Windows (clippy with `-D warnings`, then the crate and `examples/rust-app` tests, and on macOS clippy for iOS and the iOS simulator); `package` with `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`; `cross-check` for Android and wasm; `typescript` (`nsh check`, `nsh build` with no warnings, `nsh test`, and the demo check); and, on `master`, the demo for all 9 targets, the `latest` release, and the Pages deployment.
 
 CI compiles every target and runs each platform mapping test against a scripted seam. It does not show a system prompt, run on a device, or exercise Android manifest merging on a device; those are the platform's behaviour, not something a runner can answer.
 
