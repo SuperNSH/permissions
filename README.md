@@ -116,44 +116,8 @@ Every supported permission kind calls native platform APIs directly; unsupported
 - **Apple (iOS and macOS):** `AVFoundation` (`camera`, `microphone`), `Photos` (`photos`, `photosAddOnly`), `CoreLocation` (`location`, `locationAlways`, `locationWhenInUse`), `UserNotifications` (`notifications`), `CoreBluetooth` (`bluetooth`), `Speech` (`speech`), `EventKit` (`calendar`, `reminders`), `Contacts` (`contacts`), `CoreMotion` (`motion`; on macOS 14 and later it is headphone motion), `MediaPlayer` on iOS and `StoreKit` on macOS (`mediaLibrary`), `AppTrackingTransparency` (`appTrackingTransparency`, iOS), plus `open_settings` via `UIApplication` (iOS) and `NSWorkspace` (macOS).
 - **Android:** runtime checks and `PackageManager` manifest inspection over JNI, NSH's permission prompt (`nsh::permissions`) for requests, and `Settings` intents (`open_settings`) across all 13 Android-supported kinds (`camera`, `microphone`, `photos`, `location`, `locationAlways`, `locationWhenInUse`, `notifications`, `bluetooth`, `speech`, `calendar`, `contacts`, `motion`, `mediaLibrary`); `photosAddOnly`, `reminders`, and `appTrackingTransparency` return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`. A refusal Android will not ask about again is `permanentlyDenied`. Photos chosen one by one (Android 14) are `limited`. `locationAlways` asks for foreground location first.
 - **Windows:** `AppCapability` (including `RequestAccessAsync` when Windows asks for a per-call prompt) + Windows Registry `ConsentStore` / `AppPrivacy` policy checks and `ShellExecuteW` `ms-settings:` URIs for `camera`, `microphone`, and `location`; the other 13 kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
-- **Linux:** all 16 kinds answer. See [Linux](#linux). Builds and passes tests in CI. Not yet tried on a real desktop, Flatpak or Snap.
+- **Linux:** all 16 kinds answer. An ordinary app is `granted` unless the system can refuse it. A Flatpak or Snap gets what it declares and asks through xdg-desktop-portal. See [Linux setup](site-docs/guides/platform-setup.md#linux). Builds and passes tests in CI. Not yet tried on a real device.
 - **Web (`wasm32` & TSX):** `navigator.permissions.query`, `Notification`, `MediaDevices.getUserMedia`, `Geolocation`, and `DeviceMotionEvent` for `camera`, `microphone`, `location`, `notifications`, and `motion`; the other 11 kinds and `open_settings` return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
-
-## Linux
-
-An ordinary app has no permission step on Linux, so most kinds are `granted`. These read the system:
-
-| Kind | Ordinary app |
-|---|---|
-| `camera` | `permanentlyDenied` when there are cameras and the user can open none of them (`/dev/video*`); else `granted` |
-| `location`, `locationWhenInUse`, `locationAlways` | asks GeoClue: `granted`; `permanentlyDenied` when its settings refuse the app; `ERR_PERMISSIONS_SERVICE_DISABLED` when location is off or GeoClue is missing |
-| `notifications` | `granted` when a notification service runs or can be started; else `ERR_PERMISSIONS_SERVICE_DISABLED` |
-| `bluetooth` | the same, for BlueZ |
-| all others | `granted` |
-
-A Flatpak or a strictly confined Snap gets what its sandbox allows, and asks through [xdg-desktop-portal](https://flatpak.github.io/xdg-desktop-portal/docs/):
-
-| Kind | Flatpak | Snap plug | Without it |
-|---|---|---|---|
-| `camera` | `--device=all` | `camera` | the Camera portal: `check` never prompts, `request` does |
-| `microphone`, `speech` | `--socket=pulseaudio` | `audio-record` | `permanentlyDenied` |
-| `photos`, `photosAddOnly` | access to `xdg-pictures` (read-only is not enough to add) | `home` | `limited`: the user picks files in the file chooser |
-| `mediaLibrary` | access to `xdg-music` and `xdg-videos` | `home` | `limited` |
-| `location`, `locationWhenInUse` | | | the Location portal on `request` |
-| `locationAlways` | | | the Location portal, then the Background portal |
-| `notifications` | `--talk-name=org.freedesktop.Notifications` | | the Notification portal |
-| `bluetooth` | `--allow=bluetooth` or `--system-talk-name=org.bluez` | `bluez` | `permanentlyDenied` |
-| `calendar`, `reminders` | `--talk-name` for Evolution Data Server or Akonadi | `calendar-service` | `permanentlyDenied` |
-| `contacts` | the same | `contacts-service` | `permanentlyDenied` |
-| `motion` | `--system-talk-name=net.hadess.SensorProxy` or `--device=all` | `iio` | `permanentlyDenied` |
-| `appTrackingTransparency` | | | `granted` |
-
-- The Location portal cannot be read without asking. In a sandbox, `check` for location is `granted` only after a `request` in the same run got it, and `denied` before that.
-- A missing portal or bus, or a switch turned off in the system's privacy settings, is `ERR_PERMISSIONS_SERVICE_DISABLED`.
-- A cancelled or timed-out request closes the portal's request.
-- `locationAlways` asks the [Background portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html) with autostart off. The portal then removes a start-at-login entry the app had set through it.
-- `open_settings` opens GNOME Settings (the matching page on GNOME 45 and later) for camera, location, microphone, speech, notifications and Bluetooth, and KDE System Settings for microphone, speech, notifications and Bluetooth. Other desktops and kinds have no such page and return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM`.
-- There is no screen capture kind. On Linux that consent belongs to the capture session itself ([ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)).
 
 ## Layout
 

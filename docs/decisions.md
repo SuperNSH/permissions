@@ -18,11 +18,11 @@ Decided 2026-11-09, amended 2026-12-05. Every platform now routes directly throu
 
 ### Linux answers every kind
 
-Decided 2026-12-27. Replaces "Linux supports nothing by design". An ordinary Linux app has no permission step, so reporting "unsupported" made portable code treat a working camera as missing. A kind is `granted` unless something real can refuse it: camera device files the user cannot open, GeoClue, and the notification and BlueZ services. A Flatpak or strictly confined Snap is limited by what it declares, and asks through xdg-desktop-portal where a portal exists. `locationAlways` maps to the Background portal, requested with autostart off. There is no screen capture kind: ScreenCast consent belongs to the capture session. The D-Bus calls use `zbus`, each call runs on its own thread, and every wait is bounded.
+Decided 2026-12-27. Replaces "Linux supports nothing by design", which made portable code treat a working camera as missing. A kind is `granted` unless something real can refuse it. A Flatpak or confined Snap is limited by what it declares and asks through xdg-desktop-portal.
 
 ### Android requests go through NSH
 
-Decided 2026-12-27. NSH gives Rust only the application context, so calling `Activity.requestPermissions` from this crate could not work. Requests now use `nsh::permissions` from `nsh-platform-android`, which drives the system prompt and remembers refusals Android will not ask about again. That replaces the window-focus polling and the rationale inference.
+Decided 2026-12-27. NSH gives Rust only the application context, so this crate cannot call `Activity.requestPermissions`. Requests use `nsh::permissions`, which remembers refusals Android will not ask about again. This replaces the window-focus polling and the rationale inference.
 
 ### NSH version: 0.8.1 unified root layout
 

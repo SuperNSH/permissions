@@ -56,24 +56,24 @@ Only `camera`, `microphone` and `location` are supported. If the matching Window
 
 ## Linux
 
-An ordinary app needs no setup. A Flatpak or Snap must declare what it uses, or the kind answers `permanentlyDenied` or `limited`.
+An ordinary app needs no setup. It is `granted` except where the system can refuse: cameras the user cannot open, GeoClue refusing the app or location being off, and a missing notification service or BlueZ.
+
+A Flatpak or Snap must declare what it uses, or the kind answers `permanentlyDenied`, or `limited` for files the user can still pick. The portals ask for location, background location and notifications, and for a camera that is not declared.
 
 | Kind | Flatpak `finish-args` | Snap plug |
 | --- | --- | --- |
-| `camera` | none, the Camera portal asks | `camera`, or the portal asks |
+| `camera` | `--device=all`, or none | `camera`, or none |
 | `microphone`, `speech` | `--socket=pulseaudio` | `audio-record` |
 | `photos`, `photosAddOnly` | `--filesystem=xdg-pictures` | `home` |
 | `mediaLibrary` | `--filesystem=xdg-music` and `--filesystem=xdg-videos` | `home` |
-| `location`, `locationWhenInUse`, `locationAlways` | none, the portals ask | none |
-| `notifications` | none, the portal is used | none |
-| `bluetooth` | `--allow=bluetooth`, or `--system-talk-name=org.bluez` | `bluez` |
-| `calendar`, `reminders` | `--talk-name=org.gnome.evolution.dataserver.*` | `calendar-service` |
-| `contacts` | `--talk-name=org.gnome.evolution.dataserver.*` | `contacts-service` |
+| `bluetooth` | `--allow=bluetooth` or `--system-talk-name=org.bluez` | `bluez` |
+| `calendar`, `reminders`, `contacts` | `--talk-name=org.gnome.evolution.dataserver.*` | `calendar-service`, `contacts-service` |
 | `motion` | `--system-talk-name=net.hadess.SensorProxy` | `iio` |
 
-In a sandbox, `check` for location is `granted` only after a `request` in the same run, because the Location portal cannot be read without asking. `locationAlways` also asks the Background portal with autostart off, which removes a start-at-login entry set through that portal.
-
-An ordinary app gets `granted` except where the system can say no: cameras the user cannot open, GeoClue refusing the app or location being off, and a missing notification service or BlueZ.
+- In a sandbox, `check` for location is `granted` only after a `request` in the same run, because the Location portal cannot be read without asking.
+- `locationAlways` asks the [Background portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html) with autostart off, which removes a start-at-login entry set through that portal.
+- `openSettings` needs GNOME (camera, location, microphone, speech, notifications, Bluetooth) or KDE (the same without camera and location).
+- There is no screen capture kind: that consent belongs to the capture session ([ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)).
 
 ## Web
 
