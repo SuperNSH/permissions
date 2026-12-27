@@ -11,17 +11,23 @@ use tokio::sync::oneshot;
 #[cfg(target_os = "windows")]
 use windows::{
     Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus},
+    System::UserProfile::AdvertisingManager,
+    UI::Notifications::{NotificationSetting, ToastNotificationManager},
     Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_FOUND, ERROR_SUCCESS},
         Storage::Packaging::Appx::GetCurrentPackageFullName,
         System::{
+            Com::CoTaskMemFree,
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
                 RegGetValueW,
             },
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
         },
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        UI::{
+            Shell::{GetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
     },
     core::{HSTRING, PCWSTR, w},
 };
@@ -29,7 +35,7 @@ use windows::{
 use crate::{
     backend::{BackendFuture, PermissionBackend},
     error::{ErrorKind, PermissionsError},
-    permission::{Permission, Platform, supports},
+    permission::Permission,
     status::Status,
 };
 
@@ -40,29 +46,154 @@ enum RawStatus {
     Denied,
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), expect(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastSetting {
+    Enabled,
+    OffForApp,
+    OffForUser,
+    OffByPolicy,
+    OffByManifest,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), expect(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consent {
+    Given,
+    Withheld,
+    ForbiddenByPolicy,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), expect(dead_code))]
+#[derive(Debug)]
+struct Capability {
+    name: &'static str,
+    policy: Option<&'static str>,
+    page: &'static str,
+    guards_desktop_apps: bool,
+}
+
+const WEBCAM: Capability = Capability {
+    name: "webcam",
+    policy: Some("LetAppsAccessCamera"),
+    page: "ms-settings:privacy-webcam",
+    guards_desktop_apps: true,
+};
+const MICROPHONE: Capability = Capability {
+    name: "microphone",
+    policy: Some("LetAppsAccessMicrophone"),
+    page: "ms-settings:privacy-microphone",
+    guards_desktop_apps: true,
+};
+const LOCATION: Capability = Capability {
+    name: "location",
+    policy: Some("LetAppsAccessLocation"),
+    page: "ms-settings:privacy-location",
+    guards_desktop_apps: true,
+};
+const PICTURES: Capability = Capability {
+    name: "picturesLibrary",
+    policy: None,
+    page: "ms-settings:privacy-pictures",
+    guards_desktop_apps: false,
+};
+const MUSIC: Capability = Capability {
+    name: "musicLibrary",
+    policy: None,
+    page: "ms-settings:privacy-musiclibrary",
+    guards_desktop_apps: false,
+};
+const VIDEOS: Capability = Capability {
+    name: "videosLibrary",
+    policy: None,
+    page: "ms-settings:privacy-videos",
+    guards_desktop_apps: false,
+};
+const CONTACTS: Capability = Capability {
+    name: "contacts",
+    policy: Some("LetAppsAccessContacts"),
+    page: "ms-settings:privacy-contacts",
+    guards_desktop_apps: false,
+};
+const APPOINTMENTS: Capability = Capability {
+    name: "appointments",
+    policy: Some("LetAppsAccessCalendar"),
+    page: "ms-settings:privacy-calendar",
+    guards_desktop_apps: false,
+};
+const TASKS: Capability = Capability {
+    name: "userDataTasks",
+    policy: Some("LetAppsAccessTasks"),
+    page: "ms-settings:privacy-tasks",
+    guards_desktop_apps: false,
+};
+const ACTIVITY: Capability = Capability {
+    name: "activity",
+    policy: Some("LetAppsAccessMotion"),
+    page: "ms-settings:privacy-motion",
+    guards_desktop_apps: false,
+};
+const RADIOS: Capability = Capability {
+    name: "radios",
+    policy: Some("LetAppsAccessRadios"),
+    page: "ms-settings:privacy-radios",
+    guards_desktop_apps: false,
+};
+
+const NOTIFICATIONS_PAGE: &str = "ms-settings:notifications";
+const SPEECH_PAGE: &str = "ms-settings:privacy-speech";
+const ADVERTISING_PAGE: &str = "ms-settings:privacy-general";
+
+fn capabilities(kind: Permission) -> &'static [Capability] {
+    match kind {
+        Permission::Camera => &[WEBCAM],
+        Permission::Microphone | Permission::Speech => &[MICROPHONE],
+        Permission::Location | Permission::LocationAlways | Permission::LocationWhenInUse => {
+            &[LOCATION]
+        }
+        Permission::Photos | Permission::PhotosAddOnly => &[PICTURES],
+        Permission::MediaLibrary => &[MUSIC, VIDEOS],
+        Permission::Contacts => &[CONTACTS],
+        Permission::Calendar => &[APPOINTMENTS],
+        Permission::Reminders => &[TASKS],
+        Permission::Motion => &[ACTIVITY],
+        Permission::Bluetooth => &[RADIOS],
+        Permission::Notifications | Permission::AppTrackingTransparency => &[],
+    }
+}
+
+type Answer<'a, T> = BackendFuture<'a, Result<T, PermissionsError>>;
+
 trait WindowsRaw: Send + Sync {
-    fn privacy_enabled(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<bool, PermissionsError>>;
+    fn packaged(&self) -> Answer<'_, bool>;
 
-    fn policy_locked(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
+    fn privacy_enabled(&self, capability: &'static Capability) -> Answer<'_, bool>;
 
-    fn raw_status(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
+    fn policy_locked(&self, capability: &'static Capability) -> Answer<'_, bool>;
 
-    fn raw_request(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
+    fn raw_status(&self, capability: &'static Capability) -> Answer<'_, RawStatus>;
 
-    fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
+    fn raw_request(&self, capability: &'static Capability) -> Answer<'_, RawStatus>;
+
+    fn toast_setting(&self) -> Answer<'_, ToastSetting>;
+
+    fn speech_consent(&self) -> Answer<'_, Consent>;
+
+    fn advertising_consent(&self) -> Answer<'_, Consent>;
+
+    fn open_settings(&self, page: &'static str) -> Answer<'_, ()>;
 }
 
 struct WindowsBridge<R: WindowsRaw> {
     raw: R,
+}
+
+fn consented(consent: Consent) -> Status {
+    match consent {
+        Consent::Given => Status::Granted,
+        Consent::Withheld => Status::Denied,
+        Consent::ForbiddenByPolicy => Status::Restricted,
+    }
 }
 
 impl<R: WindowsRaw> WindowsBridge<R> {
@@ -71,24 +202,68 @@ impl<R: WindowsRaw> WindowsBridge<R> {
     }
 
     async fn resolve(&self, kind: Permission, prompt: bool) -> Result<Status, PermissionsError> {
-        if !supports(Platform::Windows, kind) {
-            return Err(PermissionsError::new(ErrorKind::UnsupportedPlatform));
+        match kind {
+            Permission::Notifications => self.notifications().await,
+            Permission::AppTrackingTransparency => {
+                Ok(consented(self.raw.advertising_consent().await?))
+            }
+            Permission::Speech => match self.switches(kind, prompt).await? {
+                Status::Granted => Ok(consented(self.raw.speech_consent().await?)),
+                refused => Ok(refused),
+            },
+            _ => self.switches(kind, prompt).await,
         }
-        if !self.raw.privacy_enabled(kind).await? {
-            return Err(PermissionsError::new(ErrorKind::ServiceDisabled));
+    }
+
+    async fn switches(&self, kind: Permission, prompt: bool) -> Result<Status, PermissionsError> {
+        let packaged = self.raw.packaged().await?;
+        for capability in capabilities(kind) {
+            if !packaged && !capability.guards_desktop_apps {
+                continue;
+            }
+            if !self.raw.privacy_enabled(capability).await? {
+                return Err(PermissionsError::new(ErrorKind::ServiceDisabled));
+            }
+            if self.raw.policy_locked(capability).await? {
+                return Ok(Status::Restricted);
+            }
+            let raw = if prompt {
+                self.raw.raw_request(capability).await?
+            } else {
+                self.raw.raw_status(capability).await?
+            };
+            if raw == RawStatus::Denied {
+                return Ok(Status::Denied);
+            }
         }
-        if self.raw.policy_locked(kind).await? {
-            return Ok(Status::Restricted);
+        Ok(Status::Granted)
+    }
+
+    async fn notifications(&self) -> Result<Status, PermissionsError> {
+        match self.raw.toast_setting().await? {
+            ToastSetting::Enabled => Ok(Status::Granted),
+            ToastSetting::OffForApp => Ok(Status::Denied),
+            ToastSetting::OffForUser => Err(PermissionsError::new(ErrorKind::ServiceDisabled)),
+            ToastSetting::OffByPolicy => Ok(Status::Restricted),
+            ToastSetting::OffByManifest => Ok(Status::PermanentlyDenied),
         }
-        let raw = if prompt {
-            self.raw.raw_request(kind).await?
-        } else {
-            self.raw.raw_status(kind).await?
+    }
+
+    async fn settings_page(&self, kind: Permission) -> Result<&'static str, PermissionsError> {
+        let usual = match kind {
+            Permission::Notifications => return Ok(NOTIFICATIONS_PAGE),
+            Permission::AppTrackingTransparency => return Ok(ADVERTISING_PAGE),
+            Permission::Speech => SPEECH_PAGE,
+            _ => capabilities(kind)
+                .first()
+                .map_or(NOTIFICATIONS_PAGE, |capability| capability.page),
         };
-        match raw {
-            RawStatus::Granted => Ok(Status::Granted),
-            RawStatus::Denied => Ok(Status::Denied),
+        for capability in capabilities(kind) {
+            if !self.raw.privacy_enabled(capability).await? {
+                return Ok(capability.page);
+            }
         }
+        Ok(usual)
     }
 }
 
@@ -103,10 +278,8 @@ impl<R: WindowsRaw> PermissionBackend for WindowsBridge<R> {
 
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
         Box::pin(async move {
-            if !supports(Platform::Windows, kind) {
-                return Err(PermissionsError::new(ErrorKind::UnsupportedPlatform));
-            }
-            self.raw.open_settings(kind).await
+            let page = self.settings_page(kind).await?;
+            self.raw.open_settings(page).await
         })
     }
 }
@@ -137,66 +310,31 @@ impl Drop for ComGuard {
 }
 
 #[cfg(target_os = "windows")]
-fn capability_name(kind: Permission) -> &'static str {
-    match kind {
-        Permission::Camera => "webcam",
-        Permission::Microphone => "microphone",
-        Permission::Location => "location",
-        _ => "",
-    }
-}
+const CONSENT_STORE: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+#[cfg(target_os = "windows")]
+const APP_PRIVACY_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy";
+#[cfg(target_os = "windows")]
+const TOAST_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications";
+#[cfg(target_os = "windows")]
+const TOAST_SWITCH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications";
+#[cfg(target_os = "windows")]
+const SPEECH_POLICY: &str = r"SOFTWARE\Policies\Microsoft\InputPersonalization";
+#[cfg(target_os = "windows")]
+const SPEECH_SWITCH: &str = r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy";
+#[cfg(target_os = "windows")]
+const ADVERTISING_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo";
 
 #[cfg(target_os = "windows")]
-fn policy_value_name(kind: Permission) -> PCWSTR {
-    match kind {
-        Permission::Camera => w!("LetAppsAccessCamera"),
-        Permission::Microphone => w!("LetAppsAccessMicrophone"),
-        Permission::Location => w!("LetAppsAccessLocation"),
-        _ => w!(""),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn settings_uri(kind: Permission) -> PCWSTR {
-    match kind {
-        Permission::Camera => w!("ms-settings:privacy-webcam"),
-        Permission::Microphone => w!("ms-settings:privacy-microphone"),
-        Permission::Location => w!("ms-settings:privacy-location"),
-        _ => w!("ms-settings:privacy"),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn consent_subkey(kind: Permission) -> PCWSTR {
-    match kind {
-        Permission::Camera => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
-            )
-        }
-        Permission::Microphone => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-            )
-        }
-        Permission::Location => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
-            )
-        }
-        _ => w!(""),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn read_reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<String> {
+fn read_reg_string(root: HKEY, subkey: &str, value: PCWSTR) -> Option<String> {
+    let subkey = HSTRING::from(subkey);
     let mut buf = [0u16; 64];
     let mut bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
     // SAFETY: `buf` is valid writable memory of `bytes` bytes for RegGetValueW.
     let status = unsafe {
         RegGetValueW(
             root,
-            subkey,
+            &subkey,
             value,
             RRF_RT_REG_SZ,
             None,
@@ -212,15 +350,17 @@ fn read_reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<String> 
 }
 
 #[cfg(target_os = "windows")]
-fn read_reg_dword(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+fn read_reg_dword(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
+    let subkey = HSTRING::from(subkey);
+    let value = HSTRING::from(value);
     let mut data = 0u32;
     let mut bytes = std::mem::size_of::<u32>() as u32;
     // SAFETY: `data` is a valid u32 pointer for `bytes` bytes.
     let status = unsafe {
         RegGetValueW(
             root,
-            subkey,
-            value,
+            &subkey,
+            &value,
             RRF_RT_REG_DWORD,
             None,
             Some((&raw mut data).cast()),
@@ -235,7 +375,7 @@ fn read_reg_dword(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
 }
 
 #[cfg(target_os = "windows")]
-fn is_consent_denied(subkey: PCWSTR) -> bool {
+fn is_consent_denied(subkey: &str) -> bool {
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         if let Some(val) = read_reg_string(root, subkey, w!("Value"))
             && val.eq_ignore_ascii_case("Deny")
@@ -247,37 +387,10 @@ fn is_consent_denied(subkey: PCWSTR) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn check_privacy_enabled(kind: Permission) -> Result<bool, PermissionsError> {
-    Ok(!is_consent_denied(consent_subkey(kind)))
-}
-
-#[cfg(target_os = "windows")]
-fn check_policy_locked(kind: Permission) -> Result<bool, PermissionsError> {
-    let policy_key = w!(r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy");
-    let locked = read_reg_dword(HKEY_LOCAL_MACHINE, policy_key, policy_value_name(kind)) == Some(2);
-    Ok(locked)
-}
-
-#[cfg(target_os = "windows")]
-fn nonpackaged_consent_subkey(kind: Permission) -> PCWSTR {
-    match kind {
-        Permission::Camera => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged"
-            )
-        }
-        Permission::Microphone => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"
-            )
-        }
-        Permission::Location => {
-            w!(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged"
-            )
-        }
-        _ => w!(""),
-    }
+fn check_policy_locked(capability: &Capability) -> bool {
+    capability.policy.is_some_and(|policy| {
+        read_reg_dword(HKEY_LOCAL_MACHINE, APP_PRIVACY_POLICY, policy) == Some(2)
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -289,8 +402,10 @@ fn is_packaged() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn consent_store_raw_status(kind: Permission) -> RawStatus {
-    if is_consent_denied(nonpackaged_consent_subkey(kind)) {
+fn consent_store_raw_status(capability: &Capability) -> RawStatus {
+    if capability.guards_desktop_apps
+        && is_consent_denied(&format!(r"{CONSENT_STORE}\{}\NonPackaged", capability.name))
+    {
         RawStatus::Denied
     } else {
         RawStatus::Granted
@@ -298,17 +413,17 @@ fn consent_store_raw_status(kind: Permission) -> RawStatus {
 }
 
 #[cfg(target_os = "windows")]
-fn check_raw_status(kind: Permission, prompt: bool) -> Result<RawStatus, PermissionsError> {
+fn check_raw_status(capability: &Capability, prompt: bool) -> Result<RawStatus, PermissionsError> {
     if !is_packaged() {
         // Calling AppCapability::Create without MSIX package identity can access-violate in AppModel.
-        return Ok(consent_store_raw_status(kind));
+        return Ok(consent_store_raw_status(capability));
     }
     let _com = ComGuard::new_multithreaded();
-    let cap_name = HSTRING::from(capability_name(kind));
-    let Ok(capability) = AppCapability::Create(&cap_name) else {
+    let cap_name = HSTRING::from(capability.name);
+    let Ok(app_capability) = AppCapability::Create(&cap_name) else {
         return Ok(RawStatus::Granted);
     };
-    let Ok(access) = capability.CheckAccess() else {
+    let Ok(access) = app_capability.CheckAccess() else {
         return Ok(RawStatus::Granted);
     };
     match access {
@@ -317,23 +432,118 @@ fn check_raw_status(kind: Permission, prompt: bool) -> Result<RawStatus, Permiss
             if !prompt {
                 return Ok(RawStatus::Denied);
             }
-            let Ok(operation) = capability.RequestAccessAsync() else {
+            let Ok(operation) = app_capability.RequestAccessAsync() else {
                 return Ok(RawStatus::Denied);
             };
             match operation.join() {
                 Ok(AppCapabilityAccessStatus::Allowed) => Ok(RawStatus::Granted),
                 Ok(_) => Ok(RawStatus::Denied),
-                Err(err) => {
-                    Err(PermissionsError::new(ErrorKind::Backend)
-                        .with_status(i64::from(err.code().0)))
-                }
+                Err(err) => Err(backend(&err)),
             }
         }
         AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem => {
             Ok(RawStatus::Denied)
         }
-        AppCapabilityAccessStatus::NotDeclaredByApp => Ok(consent_store_raw_status(kind)),
+        AppCapabilityAccessStatus::NotDeclaredByApp => Ok(consent_store_raw_status(capability)),
         _ => Ok(RawStatus::Denied),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn backend(error: &windows::core::Error) -> PermissionsError {
+    PermissionsError::new(ErrorKind::Backend).with_status(i64::from(error.code().0))
+}
+
+#[cfg(target_os = "windows")]
+fn app_user_model_id() -> Option<HSTRING> {
+    // SAFETY: on success the returned string is a valid, owned, null-terminated allocation.
+    let id = unsafe { GetCurrentProcessExplicitAppUserModelID() }.ok()?;
+    // SAFETY: `id` stays allocated until it is freed below.
+    let copy = HSTRING::from_wide(unsafe { id.as_wide() });
+    // SAFETY: the caller frees this string with CoTaskMemFree, once.
+    unsafe { CoTaskMemFree(Some(id.0.cast_const().cast())) };
+    Some(copy)
+}
+
+#[cfg(target_os = "windows")]
+fn read_toast_setting() -> Result<ToastSetting, PermissionsError> {
+    let forbidden = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .any(|root| {
+            read_reg_dword(root, TOAST_POLICY, "NoToastApplicationNotification") == Some(1)
+        });
+    if forbidden {
+        return Ok(ToastSetting::OffByPolicy);
+    }
+    if read_reg_dword(HKEY_CURRENT_USER, TOAST_SWITCH, "ToastEnabled") == Some(0) {
+        return Ok(ToastSetting::OffForUser);
+    }
+    let _com = ComGuard::new_multithreaded();
+    let notifier = if is_packaged() {
+        ToastNotificationManager::CreateToastNotifier()
+    } else {
+        let Some(id) = app_user_model_id() else {
+            return Ok(ToastSetting::Enabled);
+        };
+        ToastNotificationManager::CreateToastNotifierWithId(&id)
+    };
+    match notifier.and_then(|notifier| notifier.Setting()) {
+        Ok(NotificationSetting::Enabled) => Ok(ToastSetting::Enabled),
+        Ok(NotificationSetting::DisabledForApplication) => Ok(ToastSetting::OffForApp),
+        Ok(NotificationSetting::DisabledForUser) => Ok(ToastSetting::OffForUser),
+        Ok(NotificationSetting::DisabledByGroupPolicy) => Ok(ToastSetting::OffByPolicy),
+        Ok(NotificationSetting::DisabledByManifest) => Ok(ToastSetting::OffByManifest),
+        Ok(_) => Err(PermissionsError::new(ErrorKind::Backend)),
+        // why: Setting fails with ERROR_NOT_FOUND until the app's first toast, when nothing is off.
+        Err(err) if err.code() == ERROR_NOT_FOUND.to_hresult() => Ok(ToastSetting::Enabled),
+        Err(err) => Err(backend(&err)),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_speech_consent() -> Consent {
+    if read_reg_dword(
+        HKEY_LOCAL_MACHINE,
+        SPEECH_POLICY,
+        "AllowInputPersonalization",
+    ) == Some(0)
+    {
+        Consent::ForbiddenByPolicy
+    } else if read_reg_dword(HKEY_CURRENT_USER, SPEECH_SWITCH, "HasAccepted") == Some(1) {
+        Consent::Given
+    } else {
+        Consent::Withheld
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_advertising_consent() -> Result<Consent, PermissionsError> {
+    if read_reg_dword(
+        HKEY_LOCAL_MACHINE,
+        ADVERTISING_POLICY,
+        "DisabledByGroupPolicy",
+    ) == Some(1)
+    {
+        return Ok(Consent::ForbiddenByPolicy);
+    }
+    let _com = ComGuard::new_multithreaded();
+    let id = AdvertisingManager::AdvertisingId().map_err(|err| backend(&err))?;
+    Ok(if id.is_empty() {
+        Consent::Withheld
+    } else {
+        Consent::Given
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn launch(page: &str) -> Result<(), PermissionsError> {
+    let uri = HSTRING::from(page);
+    // SAFETY: both strings are null-terminated and outlive the call.
+    let result = unsafe { ShellExecuteW(None, w!("open"), &uri, None, None, SW_SHOWNORMAL) };
+    if (result.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(PermissionsError::new(ErrorKind::Backend))
     }
 }
 
@@ -362,42 +572,45 @@ struct NativeWindowsRaw;
 
 #[cfg(target_os = "windows")]
 impl WindowsRaw for NativeWindowsRaw {
-    fn privacy_enabled(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-        run_blocking(move || check_privacy_enabled(kind))
+    fn packaged(&self) -> Answer<'_, bool> {
+        run_blocking(|| Ok(is_packaged()))
     }
 
-    fn policy_locked(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-        run_blocking(move || check_policy_locked(kind))
-    }
-
-    fn raw_status(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
-        run_blocking(move || check_raw_status(kind, false))
-    }
-
-    fn raw_request(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
-        run_blocking(move || check_raw_status(kind, true))
-    }
-
-    fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
+    fn privacy_enabled(&self, capability: &'static Capability) -> Answer<'_, bool> {
         run_blocking(move || {
-            let uri = settings_uri(kind);
-            // SAFETY: null-terminated static PCWSTR strings are valid for ShellExecuteW.
-            let result = unsafe { ShellExecuteW(None, w!("open"), uri, None, None, SW_SHOWNORMAL) };
-            if (result.0 as isize) > 32 {
-                Ok(())
-            } else {
-                Err(PermissionsError::new(ErrorKind::Backend))
-            }
+            Ok(!is_consent_denied(&format!(
+                r"{CONSENT_STORE}\{}",
+                capability.name
+            )))
         })
+    }
+
+    fn policy_locked(&self, capability: &'static Capability) -> Answer<'_, bool> {
+        run_blocking(move || Ok(check_policy_locked(capability)))
+    }
+
+    fn raw_status(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
+        run_blocking(move || check_raw_status(capability, false))
+    }
+
+    fn raw_request(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
+        run_blocking(move || check_raw_status(capability, true))
+    }
+
+    fn toast_setting(&self) -> Answer<'_, ToastSetting> {
+        run_blocking(read_toast_setting)
+    }
+
+    fn speech_consent(&self) -> Answer<'_, Consent> {
+        run_blocking(|| Ok(read_speech_consent()))
+    }
+
+    fn advertising_consent(&self) -> Answer<'_, Consent> {
+        run_blocking(read_advertising_consent)
+    }
+
+    fn open_settings(&self, page: &'static str) -> Answer<'_, ()> {
+        run_blocking(move || launch(page))
     }
 }
 
@@ -406,35 +619,39 @@ struct HostRaw;
 
 #[cfg(not(target_os = "windows"))]
 impl WindowsRaw for HostRaw {
-    fn privacy_enabled(
-        &self,
-        _kind: Permission,
-    ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
+    fn packaged(&self) -> Answer<'_, bool> {
         unavailable()
     }
 
-    fn policy_locked(
-        &self,
-        _kind: Permission,
-    ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
+    fn privacy_enabled(&self, _capability: &'static Capability) -> Answer<'_, bool> {
         unavailable()
     }
 
-    fn raw_status(
-        &self,
-        _kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
+    fn policy_locked(&self, _capability: &'static Capability) -> Answer<'_, bool> {
         unavailable()
     }
 
-    fn raw_request(
-        &self,
-        _kind: Permission,
-    ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
+    fn raw_status(&self, _capability: &'static Capability) -> Answer<'_, RawStatus> {
         unavailable()
     }
 
-    fn open_settings(&self, _kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
+    fn raw_request(&self, _capability: &'static Capability) -> Answer<'_, RawStatus> {
+        unavailable()
+    }
+
+    fn toast_setting(&self) -> Answer<'_, ToastSetting> {
+        unavailable()
+    }
+
+    fn speech_consent(&self) -> Answer<'_, Consent> {
+        unavailable()
+    }
+
+    fn advertising_consent(&self) -> Answer<'_, Consent> {
+        unavailable()
+    }
+
+    fn open_settings(&self, _page: &'static str) -> Answer<'_, ()> {
         unavailable()
     }
 }
@@ -461,230 +678,557 @@ pub fn default_backend() -> Arc<dyn PermissionBackend> {
 mod tests {
     use super::*;
     use Permission::*;
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::sync::{Mutex, PoisonError};
 
-    const WINDOWS_KINDS: [Permission; 3] = [Camera, Microphone, Location];
+    const EVERY_KIND: [Permission; 16] = [
+        Camera,
+        Microphone,
+        Photos,
+        PhotosAddOnly,
+        Location,
+        LocationAlways,
+        LocationWhenInUse,
+        Notifications,
+        Bluetooth,
+        Speech,
+        Calendar,
+        Contacts,
+        Reminders,
+        Motion,
+        MediaLibrary,
+        AppTrackingTransparency,
+    ];
+    const SWITCHED_KINDS: [Permission; 14] = [
+        Camera,
+        Microphone,
+        Photos,
+        PhotosAddOnly,
+        Location,
+        LocationAlways,
+        LocationWhenInUse,
+        Bluetooth,
+        Speech,
+        Calendar,
+        Contacts,
+        Reminders,
+        Motion,
+        MediaLibrary,
+    ];
+    const GUARDED_IN_DESKTOP_APPS: [Permission; 6] = [
+        Camera,
+        Microphone,
+        Location,
+        LocationAlways,
+        LocationWhenInUse,
+        Speech,
+    ];
+
+    #[derive(Clone)]
+    struct Script {
+        packaged: bool,
+        off: &'static [&'static str],
+        locked: &'static [&'static str],
+        denied: &'static [&'static str],
+        toast: ToastSetting,
+        speech: Consent,
+        advertising: Consent,
+        failure: Option<PermissionsError>,
+    }
+
+    impl Default for Script {
+        fn default() -> Self {
+            Self {
+                packaged: true,
+                off: &[],
+                locked: &[],
+                denied: &[],
+                toast: ToastSetting::Enabled,
+                speech: Consent::Given,
+                advertising: Consent::Given,
+                failure: None,
+            }
+        }
+    }
 
     #[derive(Clone)]
     struct Scripted {
-        state: Arc<Mutex<ScriptedState>>,
-    }
-
-    struct ScriptedState {
-        privacy_enabled: Result<bool, PermissionsError>,
-        policy_locked: Result<bool, PermissionsError>,
-        status: Result<RawStatus, PermissionsError>,
-        settings: Result<(), PermissionsError>,
-        privacy_calls: usize,
-        policy_calls: usize,
-        status_calls: usize,
+        script: Script,
+        calls: Arc<Mutex<Vec<String>>>,
     }
 
     impl Scripted {
-        fn new(
-            privacy_enabled: Result<bool, PermissionsError>,
-            policy_locked: Result<bool, PermissionsError>,
-            status: Result<RawStatus, PermissionsError>,
-        ) -> Self {
-            Self {
-                state: Arc::new(Mutex::new(ScriptedState {
-                    privacy_enabled,
-                    policy_locked,
-                    status,
-                    settings: Ok(()),
-                    privacy_calls: 0,
-                    policy_calls: 0,
-                    status_calls: 0,
-                })),
-            }
+        fn answer<T: Send + 'static>(&self, call: String, value: T) -> Answer<'static, T> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(call);
+            Box::pin(ready(match &self.script.failure {
+                Some(failure) => Err(failure.clone()),
+                None => Ok(value),
+            }))
         }
 
-        fn lock(&self) -> MutexGuard<'_, ScriptedState> {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-
-        fn set_settings(&self, result: Result<(), PermissionsError>) {
-            self.lock().settings = result;
-        }
-
-        fn privacy_calls(&self) -> usize {
-            self.lock().privacy_calls
-        }
-
-        fn policy_calls(&self) -> usize {
-            self.lock().policy_calls
-        }
-
-        fn status_calls(&self) -> usize {
-            self.lock().status_calls
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
         }
     }
 
     impl WindowsRaw for Scripted {
-        fn privacy_enabled(
-            &self,
-            _kind: Permission,
-        ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-            let mut state = self.lock();
-            state.privacy_calls += 1;
-            let answer = state.privacy_enabled.clone();
-            Box::pin(ready(answer))
+        fn packaged(&self) -> Answer<'_, bool> {
+            Box::pin(ready(Ok(self.script.packaged)))
         }
 
-        fn policy_locked(
-            &self,
-            _kind: Permission,
-        ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-            let mut state = self.lock();
-            state.policy_calls += 1;
-            let answer = state.policy_locked.clone();
-            Box::pin(ready(answer))
+        fn privacy_enabled(&self, capability: &'static Capability) -> Answer<'_, bool> {
+            let on = !self.script.off.contains(&capability.name);
+            self.answer(format!("switch {}", capability.name), on)
         }
 
-        fn raw_status(
-            &self,
-            _kind: Permission,
-        ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
-            let mut state = self.lock();
-            state.status_calls += 1;
-            let answer = state.status.clone();
-            Box::pin(ready(answer))
+        fn policy_locked(&self, capability: &'static Capability) -> Answer<'_, bool> {
+            let locked = self.script.locked.contains(&capability.name);
+            let policy = capability.policy.unwrap_or("none");
+            self.answer(format!("policy {policy}"), locked)
         }
 
-        fn raw_request(
-            &self,
-            kind: Permission,
-        ) -> BackendFuture<'_, Result<RawStatus, PermissionsError>> {
-            self.raw_status(kind)
+        fn raw_status(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
+            let raw = if self.script.denied.contains(&capability.name) {
+                RawStatus::Denied
+            } else {
+                RawStatus::Granted
+            };
+            self.answer(format!("status {}", capability.name), raw)
         }
 
-        fn open_settings(
-            &self,
-            _kind: Permission,
-        ) -> BackendFuture<'_, Result<(), PermissionsError>> {
-            let answer = self.lock().settings.clone();
-            Box::pin(ready(answer))
+        fn raw_request(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
+            let raw = if self.script.denied.contains(&capability.name) {
+                RawStatus::Denied
+            } else {
+                RawStatus::Granted
+            };
+            self.answer(format!("request {}", capability.name), raw)
+        }
+
+        fn toast_setting(&self) -> Answer<'_, ToastSetting> {
+            self.answer("toast".to_owned(), self.script.toast)
+        }
+
+        fn speech_consent(&self) -> Answer<'_, Consent> {
+            self.answer("speech".to_owned(), self.script.speech)
+        }
+
+        fn advertising_consent(&self) -> Answer<'_, Consent> {
+            self.answer("advertising".to_owned(), self.script.advertising)
+        }
+
+        fn open_settings(&self, page: &'static str) -> Answer<'_, ()> {
+            self.answer(format!("open {page}"), ())
+        }
+    }
+
+    fn scripted(script: Script) -> (WindowsBridge<Scripted>, Scripted) {
+        let raw = Scripted {
+            script,
+            calls: Arc::default(),
+        };
+        (WindowsBridge::new(raw.clone()), raw)
+    }
+
+    #[tokio::test]
+    async fn windows_every_kind_reads_its_own_switch() {
+        let expected: [(Permission, &[&str]); 16] = [
+            (
+                Camera,
+                &[
+                    "switch webcam",
+                    "policy LetAppsAccessCamera",
+                    "status webcam",
+                ],
+            ),
+            (
+                Microphone,
+                &[
+                    "switch microphone",
+                    "policy LetAppsAccessMicrophone",
+                    "status microphone",
+                ],
+            ),
+            (
+                Photos,
+                &[
+                    "switch picturesLibrary",
+                    "policy none",
+                    "status picturesLibrary",
+                ],
+            ),
+            (
+                PhotosAddOnly,
+                &[
+                    "switch picturesLibrary",
+                    "policy none",
+                    "status picturesLibrary",
+                ],
+            ),
+            (
+                Location,
+                &[
+                    "switch location",
+                    "policy LetAppsAccessLocation",
+                    "status location",
+                ],
+            ),
+            (
+                LocationAlways,
+                &[
+                    "switch location",
+                    "policy LetAppsAccessLocation",
+                    "status location",
+                ],
+            ),
+            (
+                LocationWhenInUse,
+                &[
+                    "switch location",
+                    "policy LetAppsAccessLocation",
+                    "status location",
+                ],
+            ),
+            (Notifications, &["toast"]),
+            (
+                Bluetooth,
+                &[
+                    "switch radios",
+                    "policy LetAppsAccessRadios",
+                    "status radios",
+                ],
+            ),
+            (
+                Speech,
+                &[
+                    "switch microphone",
+                    "policy LetAppsAccessMicrophone",
+                    "status microphone",
+                    "speech",
+                ],
+            ),
+            (
+                Calendar,
+                &[
+                    "switch appointments",
+                    "policy LetAppsAccessCalendar",
+                    "status appointments",
+                ],
+            ),
+            (
+                Contacts,
+                &[
+                    "switch contacts",
+                    "policy LetAppsAccessContacts",
+                    "status contacts",
+                ],
+            ),
+            (
+                Reminders,
+                &[
+                    "switch userDataTasks",
+                    "policy LetAppsAccessTasks",
+                    "status userDataTasks",
+                ],
+            ),
+            (
+                Motion,
+                &[
+                    "switch activity",
+                    "policy LetAppsAccessMotion",
+                    "status activity",
+                ],
+            ),
+            (
+                MediaLibrary,
+                &[
+                    "switch musicLibrary",
+                    "policy none",
+                    "status musicLibrary",
+                    "switch videosLibrary",
+                    "policy none",
+                    "status videosLibrary",
+                ],
+            ),
+            (AppTrackingTransparency, &["advertising"]),
+        ];
+        let (bridge, raw) = scripted(Script::default());
+        for (kind, calls) in expected {
+            assert_eq!(bridge.check(kind).await, Ok(Status::Granted), "{kind:?}");
+            assert_eq!(raw.calls(), calls, "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_only_a_request_can_prompt() {
+        let (bridge, raw) = scripted(Script::default());
+        for kind in SWITCHED_KINDS {
+            bridge.check(kind).await.unwrap();
+            assert!(
+                !raw.calls().iter().any(|call| call.starts_with("request")),
+                "{kind:?}"
+            );
+            bridge.request(kind).await.unwrap();
+            assert!(
+                raw.calls().iter().any(|call| call.starts_with("request")),
+                "{kind:?}"
+            );
         }
     }
 
     #[tokio::test]
     async fn windows_privacy_disabled_reports_service_disabled() {
-        let raw = Scripted::new(Ok(false), Ok(true), Ok(RawStatus::Granted));
-        let bridge = WindowsBridge::new(raw.clone());
-        for kind in WINDOWS_KINDS {
-            assert_eq!(
-                bridge.check(kind).await.unwrap_err().kind(),
-                ErrorKind::ServiceDisabled,
-                "{kind:?}"
-            );
-            assert_eq!(
-                bridge.request(kind).await.unwrap_err().kind(),
-                ErrorKind::ServiceDisabled,
-                "{kind:?}"
-            );
+        let (bridge, raw) = scripted(Script {
+            off: &[
+                "webcam",
+                "microphone",
+                "location",
+                "picturesLibrary",
+                "musicLibrary",
+                "contacts",
+                "appointments",
+                "userDataTasks",
+                "activity",
+                "radios",
+            ],
+            ..Script::default()
+        });
+        for kind in SWITCHED_KINDS {
+            for answer in [bridge.check(kind).await, bridge.request(kind).await] {
+                assert_eq!(
+                    answer.unwrap_err().kind(),
+                    ErrorKind::ServiceDisabled,
+                    "{kind:?}"
+                );
+            }
         }
-        assert_eq!(raw.policy_calls(), 0);
-        assert_eq!(raw.status_calls(), 0);
+        assert!(raw.calls().iter().all(|call| call.starts_with("switch")));
     }
 
     #[tokio::test]
-    async fn windows_unsupported_kinds_are_coded() {
-        let raw = Scripted::new(Ok(true), Ok(false), Ok(RawStatus::Granted));
-        let bridge = WindowsBridge::new(raw.clone());
-        for kind in [
-            Photos,
-            PhotosAddOnly,
-            LocationAlways,
-            LocationWhenInUse,
-            Notifications,
-            Bluetooth,
-            Speech,
-            Calendar,
-            Contacts,
-            Reminders,
-            Motion,
-            MediaLibrary,
-            AppTrackingTransparency,
-        ] {
-            let error = bridge.check(kind).await.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::UnsupportedPlatform, "{kind:?}");
-            assert_eq!(error.code(), "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM");
-            let error = bridge.request(kind).await.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::UnsupportedPlatform, "{kind:?}");
-        }
-        assert_eq!(raw.privacy_calls(), 0);
-        assert_eq!(raw.policy_calls(), 0);
-        assert_eq!(raw.status_calls(), 0);
-    }
-
-    #[tokio::test]
-    async fn policy_locked_reports_restricted() {
-        let raw = Scripted::new(Ok(true), Ok(true), Ok(RawStatus::Denied));
-        let bridge = WindowsBridge::new(raw.clone());
-        for kind in WINDOWS_KINDS {
-            assert_eq!(bridge.check(kind).await, Ok(Status::Restricted), "{kind:?}");
-        }
-        assert_eq!(raw.status_calls(), 0);
-    }
-
-    #[tokio::test]
-    async fn the_raw_answer_passes_through() {
-        for kind in WINDOWS_KINDS {
-            for (raw, status) in [
-                (RawStatus::Granted, Status::Granted),
-                (RawStatus::Denied, Status::Denied),
-            ] {
-                let bridge = WindowsBridge::new(Scripted::new(Ok(true), Ok(false), Ok(raw)));
-                assert_eq!(bridge.check(kind).await, Ok(status), "{kind:?}/{raw:?}");
+    async fn windows_desktop_apps_are_granted_what_windows_does_not_guard() {
+        let (bridge, raw) = scripted(Script {
+            packaged: false,
+            off: &[
+                "webcam",
+                "microphone",
+                "location",
+                "picturesLibrary",
+                "musicLibrary",
+                "videosLibrary",
+                "contacts",
+                "appointments",
+                "userDataTasks",
+                "activity",
+                "radios",
+            ],
+            ..Script::default()
+        });
+        for kind in SWITCHED_KINDS {
+            if GUARDED_IN_DESKTOP_APPS.contains(&kind) {
+                assert_eq!(
+                    bridge.check(kind).await.unwrap_err().kind(),
+                    ErrorKind::ServiceDisabled,
+                    "{kind:?}"
+                );
+            } else {
+                raw.calls();
+                assert_eq!(bridge.check(kind).await, Ok(Status::Granted), "{kind:?}");
+                assert_eq!(bridge.request(kind).await, Ok(Status::Granted), "{kind:?}");
+                assert_eq!(raw.calls(), Vec::<String>::new(), "{kind:?}");
             }
         }
     }
 
     #[tokio::test]
-    async fn request_answers_what_check_answers() {
-        for (privacy, locked, status) in [
-            (Ok(true), Ok(false), Ok(RawStatus::Granted)),
-            (Ok(true), Ok(false), Ok(RawStatus::Denied)),
-            (Ok(true), Ok(true), Ok(RawStatus::Denied)),
-            (Ok(false), Ok(false), Ok(RawStatus::Granted)),
+    async fn policy_locked_reports_restricted() {
+        let (bridge, raw) = scripted(Script {
+            locked: &[
+                "webcam",
+                "microphone",
+                "location",
+                "contacts",
+                "appointments",
+                "userDataTasks",
+                "activity",
+                "radios",
+            ],
+            ..Script::default()
+        });
+        for kind in SWITCHED_KINDS {
+            if matches!(kind, Photos | PhotosAddOnly | MediaLibrary) {
+                continue;
+            }
+            assert_eq!(bridge.check(kind).await, Ok(Status::Restricted), "{kind:?}");
+        }
+        assert!(
+            !raw.calls()
+                .iter()
+                .any(|call| call.starts_with("status") || call == "speech")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_raw_answer_passes_through() {
+        let (bridge, _raw) = scripted(Script {
+            denied: &[
+                "webcam",
+                "microphone",
+                "location",
+                "picturesLibrary",
+                "videosLibrary",
+                "contacts",
+                "appointments",
+                "userDataTasks",
+                "activity",
+                "radios",
+            ],
+            ..Script::default()
+        });
+        for kind in SWITCHED_KINDS {
+            assert_eq!(bridge.check(kind).await, Ok(Status::Denied), "{kind:?}");
+            assert_eq!(bridge.request(kind).await, Ok(Status::Denied), "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_toast_setting_maps_to_statuses() {
+        for (toast, expected) in [
+            (ToastSetting::Enabled, Ok(Status::Granted)),
+            (ToastSetting::OffForApp, Ok(Status::Denied)),
+            (ToastSetting::OffForUser, Err(ErrorKind::ServiceDisabled)),
+            (ToastSetting::OffByPolicy, Ok(Status::Restricted)),
+            (ToastSetting::OffByManifest, Ok(Status::PermanentlyDenied)),
         ] {
-            let bridge = WindowsBridge::new(Scripted::new(privacy, locked, status));
-            assert_eq!(bridge.check(Location).await, bridge.request(Location).await);
+            let (bridge, _raw) = scripted(Script {
+                toast,
+                ..Script::default()
+            });
+            for answer in [
+                bridge.check(Notifications).await,
+                bridge.request(Notifications).await,
+            ] {
+                assert_eq!(answer.map_err(|error| error.kind()), expected, "{toast:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_speech_and_tracking_follow_their_consent() {
+        for (consent, status) in [
+            (Consent::Given, Status::Granted),
+            (Consent::Withheld, Status::Denied),
+            (Consent::ForbiddenByPolicy, Status::Restricted),
+        ] {
+            let (bridge, _raw) = scripted(Script {
+                speech: consent,
+                advertising: consent,
+                ..Script::default()
+            });
+            for kind in [Speech, AppTrackingTransparency] {
+                assert_eq!(bridge.check(kind).await, Ok(status), "{kind:?}");
+                assert_eq!(bridge.request(kind).await, Ok(status), "{kind:?}");
+            }
         }
     }
 
     #[tokio::test]
     async fn open_settings_goes_through_the_seam() {
-        let raw = Scripted::new(Ok(true), Ok(false), Ok(RawStatus::Granted));
-        let bridge = WindowsBridge::new(raw.clone());
-        for kind in WINDOWS_KINDS {
+        let pages = [
+            (Camera, "ms-settings:privacy-webcam"),
+            (Microphone, "ms-settings:privacy-microphone"),
+            (Photos, "ms-settings:privacy-pictures"),
+            (PhotosAddOnly, "ms-settings:privacy-pictures"),
+            (Location, "ms-settings:privacy-location"),
+            (LocationAlways, "ms-settings:privacy-location"),
+            (LocationWhenInUse, "ms-settings:privacy-location"),
+            (Notifications, "ms-settings:notifications"),
+            (Bluetooth, "ms-settings:privacy-radios"),
+            (Speech, "ms-settings:privacy-speech"),
+            (Calendar, "ms-settings:privacy-calendar"),
+            (Contacts, "ms-settings:privacy-contacts"),
+            (Reminders, "ms-settings:privacy-tasks"),
+            (Motion, "ms-settings:privacy-motion"),
+            (MediaLibrary, "ms-settings:privacy-musiclibrary"),
+            (AppTrackingTransparency, "ms-settings:privacy-general"),
+        ];
+        assert_eq!(pages.map(|(kind, _)| kind), EVERY_KIND);
+        let (bridge, raw) = scripted(Script::default());
+        for (kind, page) in pages {
             bridge.open_settings(kind).await.unwrap();
+            assert_eq!(raw.calls().pop(), Some(format!("open {page}")), "{kind:?}");
         }
-        raw.set_settings(Err(PermissionsError::new(ErrorKind::BridgeUnavailable)));
-        for kind in WINDOWS_KINDS {
-            assert_eq!(
-                bridge.open_settings(kind).await.unwrap_err().kind(),
-                ErrorKind::BridgeUnavailable,
-                "{kind:?}"
-            );
+    }
+
+    #[tokio::test]
+    async fn windows_settings_open_on_the_switch_that_is_off() {
+        for (kind, off, page) in [
+            (
+                MediaLibrary,
+                &["videosLibrary"],
+                "ms-settings:privacy-videos",
+            ),
+            (Speech, &["microphone"], "ms-settings:privacy-microphone"),
+        ] {
+            let (bridge, raw) = scripted(Script {
+                off,
+                ..Script::default()
+            });
+            bridge.open_settings(kind).await.unwrap();
+            assert_eq!(raw.calls().pop(), Some(format!("open {page}")), "{kind:?}");
         }
-        assert_eq!(
-            bridge.open_settings(Photos).await.unwrap_err().kind(),
-            ErrorKind::UnsupportedPlatform
-        );
+    }
+
+    #[tokio::test]
+    async fn request_answers_what_check_answers() {
+        for script in [
+            Script::default(),
+            Script {
+                denied: &["location"],
+                ..Script::default()
+            },
+            Script {
+                locked: &["location"],
+                ..Script::default()
+            },
+            Script {
+                off: &["location"],
+                ..Script::default()
+            },
+        ] {
+            let (bridge, _raw) = scripted(script);
+            assert_eq!(bridge.check(Location).await, bridge.request(Location).await);
+        }
     }
 
     #[cfg(target_os = "windows")]
     #[tokio::test]
-    async fn windows_checks_never_report_bridge_unavailable() {
+    async fn windows_reads_every_kind_from_the_real_system() {
+        use std::io::Write;
+        use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+        // SAFETY: a static null-terminated string.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(w!("dev.supernsh.permissions.tests")) }
+            .unwrap();
         let backend = default_backend();
-        for kind in WINDOWS_KINDS {
-            if let Err(err) = backend.check(kind).await {
-                assert_ne!(
-                    err.kind(),
-                    ErrorKind::BridgeUnavailable,
-                    "{kind:?} reported BridgeUnavailable"
-                );
+        for kind in EVERY_KIND {
+            let answer = backend.check(kind).await;
+            writeln!(std::io::stderr(), "windows {kind:?}: {answer:?}").unwrap();
+            match answer {
+                Ok(status) => {
+                    if SWITCHED_KINDS.contains(&kind) && !GUARDED_IN_DESKTOP_APPS.contains(&kind) {
+                        assert_eq!(status, Status::Granted, "{kind:?}");
+                    }
+                }
+                Err(error) => {
+                    assert_eq!(
+                        error.kind(),
+                        ErrorKind::ServiceDisabled,
+                        "{kind:?}: {error:?}"
+                    );
+                }
             }
         }
     }
@@ -693,38 +1237,27 @@ mod tests {
     #[tokio::test]
     async fn the_host_bridge_reports_itself_missing() {
         let backend = default_backend();
-        assert_eq!(
-            backend.check(Permission::Camera).await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            backend
-                .request(Permission::Microphone)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            backend
-                .open_settings(Permission::Location)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::BridgeUnavailable
-        );
+        for kind in EVERY_KIND {
+            for error in [
+                backend.check(kind).await.unwrap_err(),
+                backend.request(kind).await.unwrap_err(),
+                backend.open_settings(kind).await.unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), ErrorKind::BridgeUnavailable, "{kind:?}");
+            }
+        }
     }
 
     #[tokio::test]
     async fn seam_errors_propagate_with_their_status() {
-        let error = PermissionsError::new(ErrorKind::Backend).with_status(-2147024894);
-        let bridge = WindowsBridge::new(Scripted::new(
-            Err(error.clone()),
-            Ok(false),
-            Ok(RawStatus::Granted),
-        ));
-        let answered = bridge.check(Permission::Camera).await.unwrap_err();
-        assert_eq!(answered.kind(), ErrorKind::Backend);
-        assert_eq!(answered.status(), Some(-2147024894));
+        let (bridge, _raw) = scripted(Script {
+            failure: Some(PermissionsError::new(ErrorKind::Backend).with_status(-2147024894)),
+            ..Script::default()
+        });
+        for kind in EVERY_KIND {
+            let answered = bridge.check(kind).await.unwrap_err();
+            assert_eq!(answered.kind(), ErrorKind::Backend, "{kind:?}");
+            assert_eq!(answered.status(), Some(-2147024894), "{kind:?}");
+        }
     }
 }
