@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.7.0] - 2026-12-28
+
+### Added
+
+- Linux: every kind of permission answers. Flatpak and Snap apps use xdg-desktop-portal, and `open_settings` works on GNOME and KDE.
+- macOS: `motion` and `mediaLibrary`.
+- Android: `limited` when the user shares only some photos.
+
+### Fixed
+
+- Android: permission requests work, including on Android 8 to 11.
+- iOS and macOS: `locationAlways` no longer times out when the user keeps "While Using".
+- The web backend in TSX answers like the one in Rust.
+
+### Changed
+
+- Breaking: calls on Linux that failed with `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` now return a status.
+- Breaking: a request on the web fails as unsupported when the browser has no API for it. Before, it answered `denied`.
+- Breaking: a packaged Windows app that does not declare contacts, appointments or userDataTasks gets `permanentlyDenied` instead of `granted`.
+- A Flatpak or Snap app without direct access to notifications gets `ERR_PERMISSIONS_BACKEND` for `notifications` when xdg-desktop-portal is 1.19.0 or older: that version cannot tell whether the user turned them off.
+- In a Linux sandbox, `locationAlways` removes a start-at-login entry that was set through the Background portal.
+
 ## [0.6.0] - 2026-12-27
 
 - Require NSH 0.11.1.
