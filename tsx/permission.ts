@@ -61,7 +61,7 @@ const MATRIX: Record<Platform, ReadonlySet<Permission>> = {
     "mediaLibrary",
   ]),
   windows: new Set(["camera", "microphone", "location"]),
-  linux: new Set(),
+  linux: KINDS,
   web: new Set(["camera", "microphone", "location", "notifications", "motion"]),
 };
 

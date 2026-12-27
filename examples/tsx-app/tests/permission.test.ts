@@ -39,7 +39,7 @@ test("support_matrix_matches_the_spec", () => {
       "mediaLibrary",
     ],
     windows: ["camera", "microphone", "location"],
-    linux: [],
+    linux: KINDS,
     web: ["camera", "microphone", "location", "notifications", "motion"],
   };
   for (const platform of Object.keys(matrix) as Platform[]) {
