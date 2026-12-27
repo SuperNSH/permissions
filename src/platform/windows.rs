@@ -44,6 +44,7 @@ use crate::{
 enum RawStatus {
     Granted,
     Denied,
+    Undeclared,
 }
 
 #[cfg_attr(not(any(target_os = "windows", test)), expect(dead_code))]
@@ -71,6 +72,7 @@ struct Capability {
     policy: Option<&'static str>,
     page: &'static str,
     guards_desktop_apps: bool,
+    needs_declaration: bool,
 }
 
 const WEBCAM: Capability = Capability {
@@ -78,66 +80,77 @@ const WEBCAM: Capability = Capability {
     policy: Some("LetAppsAccessCamera"),
     page: "ms-settings:privacy-webcam",
     guards_desktop_apps: true,
+    needs_declaration: false,
 };
 const MICROPHONE: Capability = Capability {
     name: "microphone",
     policy: Some("LetAppsAccessMicrophone"),
     page: "ms-settings:privacy-microphone",
     guards_desktop_apps: true,
+    needs_declaration: false,
 };
 const LOCATION: Capability = Capability {
     name: "location",
     policy: Some("LetAppsAccessLocation"),
     page: "ms-settings:privacy-location",
     guards_desktop_apps: true,
+    needs_declaration: false,
 };
 const PICTURES: Capability = Capability {
     name: "picturesLibrary",
     policy: None,
     page: "ms-settings:privacy-pictures",
     guards_desktop_apps: false,
+    needs_declaration: false,
 };
 const MUSIC: Capability = Capability {
     name: "musicLibrary",
     policy: None,
     page: "ms-settings:privacy-musiclibrary",
     guards_desktop_apps: false,
+    needs_declaration: false,
 };
 const VIDEOS: Capability = Capability {
     name: "videosLibrary",
     policy: None,
     page: "ms-settings:privacy-videos",
     guards_desktop_apps: false,
+    needs_declaration: false,
 };
 const CONTACTS: Capability = Capability {
     name: "contacts",
     policy: Some("LetAppsAccessContacts"),
     page: "ms-settings:privacy-contacts",
     guards_desktop_apps: false,
+    needs_declaration: true,
 };
 const APPOINTMENTS: Capability = Capability {
     name: "appointments",
     policy: Some("LetAppsAccessCalendar"),
     page: "ms-settings:privacy-calendar",
     guards_desktop_apps: false,
+    needs_declaration: true,
 };
 const TASKS: Capability = Capability {
     name: "userDataTasks",
     policy: Some("LetAppsAccessTasks"),
     page: "ms-settings:privacy-tasks",
     guards_desktop_apps: false,
+    needs_declaration: true,
 };
 const ACTIVITY: Capability = Capability {
     name: "activity",
     policy: Some("LetAppsAccessMotion"),
     page: "ms-settings:privacy-motion",
     guards_desktop_apps: false,
+    needs_declaration: false,
 };
 const RADIOS: Capability = Capability {
     name: "radios",
     policy: Some("LetAppsAccessRadios"),
     page: "ms-settings:privacy-radios",
     guards_desktop_apps: false,
+    needs_declaration: false,
 };
 
 const NOTIFICATIONS_PAGE: &str = "ms-settings:notifications";
@@ -232,8 +245,10 @@ impl<R: WindowsRaw> WindowsBridge<R> {
             } else {
                 self.raw.raw_status(capability).await?
             };
-            if raw == RawStatus::Denied {
-                return Ok(Status::Denied);
+            match raw {
+                RawStatus::Granted => {}
+                RawStatus::Denied => return Ok(Status::Denied),
+                RawStatus::Undeclared => return Ok(Status::PermanentlyDenied),
             }
         }
         Ok(Status::Granted)
@@ -443,6 +458,9 @@ fn check_raw_status(capability: &Capability, prompt: bool) -> Result<RawStatus, 
         }
         AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem => {
             Ok(RawStatus::Denied)
+        }
+        AppCapabilityAccessStatus::NotDeclaredByApp if capability.needs_declaration => {
+            Ok(RawStatus::Undeclared)
         }
         AppCapabilityAccessStatus::NotDeclaredByApp => Ok(consent_store_raw_status(capability)),
         _ => Ok(RawStatus::Denied),
@@ -729,6 +747,7 @@ mod tests {
         off: &'static [&'static str],
         locked: &'static [&'static str],
         denied: &'static [&'static str],
+        undeclared: &'static [&'static str],
         toast: ToastSetting,
         speech: Consent,
         advertising: Consent,
@@ -742,6 +761,7 @@ mod tests {
                 off: &[],
                 locked: &[],
                 denied: &[],
+                undeclared: &[],
                 toast: ToastSetting::Enabled,
                 speech: Consent::Given,
                 advertising: Consent::Given,
@@ -790,7 +810,9 @@ mod tests {
         }
 
         fn raw_status(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
-            let raw = if self.script.denied.contains(&capability.name) {
+            let raw = if self.script.undeclared.contains(&capability.name) {
+                RawStatus::Undeclared
+            } else if self.script.denied.contains(&capability.name) {
                 RawStatus::Denied
             } else {
                 RawStatus::Granted
@@ -799,7 +821,9 @@ mod tests {
         }
 
         fn raw_request(&self, capability: &'static Capability) -> Answer<'_, RawStatus> {
-            let raw = if self.script.denied.contains(&capability.name) {
+            let raw = if self.script.undeclared.contains(&capability.name) {
+                RawStatus::Undeclared
+            } else if self.script.denied.contains(&capability.name) {
                 RawStatus::Denied
             } else {
                 RawStatus::Granted
@@ -1040,6 +1064,33 @@ mod tests {
                 assert_eq!(raw.calls(), Vec::<String>::new(), "{kind:?}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn windows_an_undeclared_data_store_is_permanently_denied() {
+        let (bridge, _raw) = scripted(Script {
+            undeclared: &["contacts", "appointments", "userDataTasks"],
+            ..Script::default()
+        });
+        for kind in [Contacts, Calendar, Reminders] {
+            assert_eq!(
+                bridge.check(kind).await,
+                Ok(Status::PermanentlyDenied),
+                "{kind:?}"
+            );
+            assert_eq!(
+                bridge.request(kind).await,
+                Ok(Status::PermanentlyDenied),
+                "{kind:?}"
+            );
+        }
+        let needed: Vec<&str> = EVERY_KIND
+            .into_iter()
+            .flat_map(capabilities)
+            .filter(|capability| capability.needs_declaration)
+            .map(|capability| capability.name)
+            .collect();
+        assert_eq!(needed, ["appointments", "contacts", "userDataTasks"]);
     }
 
     #[tokio::test]
