@@ -116,6 +116,80 @@ test("with no seams and no globals, every call reports the missing bridge", asyn
   await expect(backend.request("notifications")).rejects.toMatchObject({ code: "ERR_PERMISSIONS_BRIDGE_UNAVAILABLE" });
 });
 
+async function withGlobals(globals: Record<string, unknown>, run: () => Promise<void>): Promise<void> {
+  const target = globalThis as unknown as Record<string, unknown>;
+  const before = Object.keys(globals).map((key) => [key, target[key]] as const);
+  Object.assign(target, globals);
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of before) {
+      if (value === undefined) delete target[key];
+      else target[key] = value;
+    }
+  }
+}
+
+function failing(name: string) {
+  return {
+    getUserMedia: async () => {
+      throw Object.assign(new Error(name), { name });
+    },
+  };
+}
+
+test("a refused query falls back to the browser's own API", async () => {
+  const refusing = {
+    query: async () => {
+      throw new TypeError("not a queryable name");
+    },
+  };
+  let asked = 0;
+  await withGlobals(
+    {
+      DeviceMotionEvent: {
+        requestPermission: async () => {
+          asked += 1;
+          return "granted";
+        },
+      },
+    },
+    async () => {
+      const backend = webBackend({ permissions: refusing });
+      expect(await backend.check("motion")).toBe("denied");
+      expect(asked).toBe(0);
+      expect(await backend.request("motion")).toBe("granted");
+      expect(asked).toBe(1);
+    },
+  );
+  await withGlobals({ DeviceMotionEvent: {} }, async () => {
+    expect(await webBackend({ permissions: refusing }).check("motion")).toBe("granted");
+  });
+});
+
+test("only a refusal is denied when media is asked for", async () => {
+  const permissions = permissionsService("prompt").service;
+  await withGlobals({ navigator: { mediaDevices: failing("NotAllowedError") } }, async () => {
+    expect(await webBackend({ permissions }).request("camera")).toBe("denied");
+  });
+  await withGlobals({ navigator: { mediaDevices: failing("NotFoundError") } }, async () => {
+    await expect(webBackend({ permissions }).request("microphone")).rejects.toMatchObject({
+      code: "ERR_PERMISSIONS_BACKEND",
+    });
+  });
+});
+
+test("a request the browser has no API for is unsupported, not denied", async () => {
+  const permissions = permissionsService("prompt").service;
+  await withGlobals({ navigator: {} }, async () => {
+    for (const kind of ["camera", "location"] as Permission[]) {
+      await expect(webBackend({ permissions }).request(kind)).rejects.toMatchObject({
+        code: "ERR_PERMISSIONS_UNSUPPORTED_PLATFORM",
+      });
+    }
+  });
+});
+
 test("a notification seam alone never answers another kind", async () => {
   const backend = webBackend({
     notification: { requestPermission: async () => "granted", permission: "granted" },
