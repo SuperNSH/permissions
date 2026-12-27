@@ -21,6 +21,32 @@ export interface WebBackendOptions {
   notification?: WebNotificationService;
 }
 
+interface MediaDevicesLike {
+  getUserMedia(constraints: { audio?: boolean; video?: boolean }): Promise<{
+    getTracks(): Array<{ stop(): void }>;
+  }>;
+}
+
+interface GeolocationLike {
+  getCurrentPosition(ok: () => void, err: (error?: { code?: number }) => void): void;
+}
+
+interface DeviceMotionLike {
+  requestPermission?: () => Promise<string>;
+}
+
+interface WebGlobals {
+  navigator?: {
+    permissions?: WebPermissionsService;
+    mediaDevices?: MediaDevicesLike;
+    geolocation?: GeolocationLike;
+  };
+  Notification?: WebNotificationService;
+  DeviceMotionEvent?: DeviceMotionLike;
+}
+
+const LOCATION_PERMISSION_DENIED = 1;
+
 const WEB_NAMES: Partial<Record<Permission, string>> = {
   camera: "camera",
   microphone: "microphone",
@@ -31,6 +57,10 @@ const WEB_NAMES: Partial<Record<Permission, string>> = {
 
 export function webBackend(options: WebBackendOptions = {}): PermissionsBackend {
   return new WebBackend(options);
+}
+
+function web(): WebGlobals {
+  return globalThis as unknown as WebGlobals;
 }
 
 class WebBackend implements PermissionsBackend {
@@ -52,50 +82,50 @@ class WebBackend implements PermissionsBackend {
       if (notification === null) throw new PermissionsError("ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
       return notificationStatus(await notification.requestPermission());
     }
-    if (kind === "camera" || kind === "microphone") {
-      const media = (
-        globalThis as {
-          navigator?: {
-            mediaDevices?: {
-              getUserMedia(constraints: { audio?: boolean; video?: boolean }): Promise<{
-                getTracks(): Array<{ stop(): void }>;
-              }>;
-            };
-          };
-        }
-      ).navigator?.mediaDevices;
-      if (media === undefined) return "denied";
-      try {
-        const stream = await media.getUserMedia(kind === "camera" ? { video: true } : { audio: true });
-        for (const track of stream.getTracks()) track.stop();
-        return "granted";
-      } catch {
-        return "denied";
-      }
-    }
-    if (kind === "location") {
-      const geo = (
-        globalThis as {
-          navigator?: {
-            geolocation?: {
-              getCurrentPosition(ok: () => void, err: () => void): void;
-            };
-          };
-        }
-      ).navigator?.geolocation;
-      if (geo === undefined) return "denied";
-      return new Promise<Status>((resolve) => {
-        geo.getCurrentPosition(
-          () => resolve("granted"),
-          () => resolve("denied"),
-        );
-      });
-    }
-    return "denied";
+    if (kind === "camera" || kind === "microphone") return this.requestMedia(kind);
+    if (kind === "location") return this.requestLocation();
+    return this.requestMotion();
   }
 
   async openSettings(kind: Permission): Promise<void> {
     throw new PermissionsError("ERR_PERMISSIONS_UNSUPPORTED_PLATFORM");
+  }
+
+  private async requestMedia(kind: "camera" | "microphone"): Promise<Status> {
+    const media = web().navigator?.mediaDevices;
+    if (media === undefined) throw new PermissionsError("ERR_PERMISSIONS_UNSUPPORTED_PLATFORM");
+    try {
+      const stream = await media.getUserMedia(kind === "camera" ? { video: true } : { audio: true });
+      for (const track of stream.getTracks()) track.stop();
+      return "granted";
+    } catch (error) {
+      const name = (error as { name?: string } | null)?.name;
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") return "denied";
+      throw new PermissionsError("ERR_PERMISSIONS_BACKEND");
+    }
+  }
+
+  private requestLocation(): Promise<Status> {
+    const geolocation = web().navigator?.geolocation;
+    if (geolocation === undefined) {
+      return Promise.reject(new PermissionsError("ERR_PERMISSIONS_UNSUPPORTED_PLATFORM"));
+    }
+    return new Promise<Status>((resolve) => {
+      geolocation.getCurrentPosition(
+        () => resolve("granted"),
+        () => resolve("denied"),
+      );
+    });
+  }
+
+  private async requestMotion(): Promise<Status> {
+    const motion = web().DeviceMotionEvent;
+    if (motion?.requestPermission === undefined) return "denied";
+    try {
+      return (await motion.requestPermission()) === "granted" ? "granted" : "denied";
+    } catch {
+      throw new PermissionsError("ERR_PERMISSIONS_BACKEND");
+    }
   }
 
   private async state(kind: Permission): Promise<WebPermissionState> {
@@ -105,15 +135,19 @@ class WebBackend implements PermissionsBackend {
     }
     const service = this.service();
     if (service === null) {
-      if (kind !== "notifications") throw new PermissionsError("ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
-      return this.notificationState();
+      if (kind === "notifications") return this.notificationState();
+      const state = fallbackState(kind);
+      if (state === null) throw new PermissionsError("ERR_PERMISSIONS_BRIDGE_UNAVAILABLE");
+      return state;
     }
     try {
       return (await service.query({ name })).state;
     } catch (error) {
-      if (kind !== "notifications") throw asPermissionsError(error);
+      if (kind === "notifications") return this.notificationState();
+      const state = fallbackState(kind);
+      if (state === null) throw asPermissionsError(error);
+      return state;
     }
-    return this.notificationState();
   }
 
   private notificationState(): WebPermissionState {
@@ -125,12 +159,22 @@ class WebBackend implements PermissionsBackend {
   }
 
   private service(): WebPermissionsService | null {
-    return this.options.permissions ?? (globalThis as { navigator?: { permissions?: WebPermissionsService } }).navigator?.permissions ?? null;
+    return this.options.permissions ?? web().navigator?.permissions ?? null;
   }
 
   private notification(): WebNotificationService | null {
-    return this.options.notification ?? (globalThis as { Notification?: WebNotificationService }).Notification ?? null;
+    return this.options.notification ?? web().Notification ?? null;
   }
+}
+
+function fallbackState(kind: Permission): WebPermissionState | null {
+  if (kind === "camera" || kind === "microphone") {
+    return web().navigator?.mediaDevices === undefined ? null : "prompt";
+  }
+  if (kind === "location") return web().navigator?.geolocation === undefined ? null : "prompt";
+  const motion = web().DeviceMotionEvent;
+  if (motion === undefined) return null;
+  return motion.requestPermission === undefined ? "granted" : "prompt";
 }
 
 function checkStatus(state: WebPermissionState): Status {

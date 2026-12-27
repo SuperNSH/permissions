@@ -26,10 +26,10 @@ use objc2::{
 use objc2_app_kit::NSWorkspace;
 #[cfg(target_vendor = "apple")]
 use objc2_core_bluetooth::{CBCentralManager, CBManager};
+#[cfg(target_os = "ios")]
+use objc2_foundation::NSDate;
 #[cfg(target_vendor = "apple")]
-use objc2_foundation::{
-    NSBundle, NSDate, NSError, NSOperationQueue, NSString, NSURL, NSUserDefaults,
-};
+use objc2_foundation::{NSBundle, NSError, NSOperationQueue, NSString, NSURL, NSUserDefaults};
 #[cfg(target_os = "ios")]
 use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
 #[cfg(target_vendor = "apple")]
@@ -183,6 +183,33 @@ trait AppleRaw: Send + Sync {
     fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<RawStatus, PermissionsError>>;
 
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
+}
+
+#[cfg_attr(not(any(target_vendor = "apple", test)), expect(dead_code))]
+const BLUETOOTH_USAGE_KEYS: [&str; 2] = [
+    "NSBluetoothAlwaysUsageDescription",
+    "NSBluetoothPeripheralUsageDescription",
+];
+
+#[cfg_attr(not(any(target_vendor = "apple", test)), expect(dead_code))]
+fn usage_keys_allow(
+    bundled: bool,
+    keys: &[&str],
+    present: impl Fn(&str) -> bool,
+) -> Result<(), PermissionsError> {
+    if !bundled || keys.iter().any(|key| present(key)) {
+        return Ok(());
+    }
+    Err(PermissionsError::new(ErrorKind::Backend))
+}
+
+#[cfg_attr(not(any(target_vendor = "apple", test)), expect(dead_code))]
+fn unanswered_location(kind: Permission, initial: i32) -> Result<RawStatus, PermissionsError> {
+    const WHEN_IN_USE: i32 = 4;
+    if kind == Permission::LocationAlways && initial == WHEN_IN_USE {
+        return Ok(RawStatus::Denied);
+    }
+    Err(PermissionsError::new(ErrorKind::Timeout))
 }
 
 fn limited_kind(kind: Permission) -> bool {
@@ -382,29 +409,34 @@ fn contacts_class() -> Option<&'static AnyClass> {
 
 #[cfg(target_vendor = "apple")]
 fn motion_class() -> Option<&'static AnyClass> {
-    if !cfg!(target_os = "ios") {
-        return None;
-    }
     static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
     *CLASS.get_or_init(|| {
         framework_class(
             c"/System/Library/Frameworks/CoreMotion.framework/CoreMotion",
-            c"CMMotionActivityManager",
+            if cfg!(target_os = "ios") {
+                c"CMMotionActivityManager"
+            } else {
+                c"CMHeadphoneMotionManager"
+            },
         )
     })
 }
 
 #[cfg(target_vendor = "apple")]
 fn media_library_class() -> Option<&'static AnyClass> {
-    if !cfg!(target_os = "ios") {
-        return None;
-    }
     static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
     *CLASS.get_or_init(|| {
-        framework_class(
-            c"/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer",
-            c"MPMediaLibrary",
-        )
+        if cfg!(target_os = "ios") {
+            framework_class(
+                c"/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer",
+                c"MPMediaLibrary",
+            )
+        } else {
+            framework_class(
+                c"/System/Library/Frameworks/StoreKit.framework/StoreKit",
+                c"SKCloudServiceController",
+            )
+        }
     })
 }
 
@@ -436,10 +468,7 @@ fn has_info_plist_key(key: &str) -> bool {
 
 #[cfg(target_vendor = "apple")]
 fn ensure_usage_keys(keys: &[&str]) -> Result<(), PermissionsError> {
-    if !is_bundled() || keys.iter().any(|key| has_info_plist_key(key)) {
-        return Ok(());
-    }
-    Err(PermissionsError::new(ErrorKind::Backend))
+    usage_keys_allow(is_bundled(), keys, has_info_plist_key)
 }
 
 #[cfg(target_vendor = "apple")]
@@ -773,7 +802,7 @@ fn location_prompt(
         match outcome {
             Ok(Ok(status)) => Ok(status),
             Ok(Err(_)) => Err(PermissionsError::new(ErrorKind::Backend)),
-            Err(_) => Err(PermissionsError::new(ErrorKind::Timeout)),
+            Err(_) => unanswered_location(kind, initial),
         }
     })
 }
@@ -876,19 +905,27 @@ fn bluetooth_prompt() -> BackendFuture<'static, Result<RawStatus, PermissionsErr
         if current != RawStatus::NotDetermined {
             return Ok(current);
         }
+        ensure_usage_keys(&BLUETOOTH_USAGE_KEYS)?;
         let _manager = central_manager();
-        let started = std::time::Instant::now();
-        loop {
-            tokio::time::sleep(PROMPT_POLL).await;
-            let current = bluetooth_status();
-            if current != RawStatus::NotDetermined {
-                return Ok(current);
-            }
-            if started.elapsed() >= PROMPT_TIMEOUT {
-                return Err(PermissionsError::new(ErrorKind::Timeout));
-            }
-        }
+        decided(|| Ok(bluetooth_status())).await
     })
+}
+
+#[cfg(target_vendor = "apple")]
+async fn decided(
+    status: impl Fn() -> Result<RawStatus, PermissionsError>,
+) -> Result<RawStatus, PermissionsError> {
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(PROMPT_POLL).await;
+        let current = status()?;
+        if current != RawStatus::NotDetermined {
+            return Ok(current);
+        }
+        if started.elapsed() >= PROMPT_TIMEOUT {
+            return Err(PermissionsError::new(ErrorKind::Timeout));
+        }
+    }
 }
 
 #[cfg(target_vendor = "apple")]
@@ -1067,12 +1104,44 @@ fn motion_status() -> Result<RawStatus, PermissionsError> {
     let Some(cls) = motion_class() else {
         return unsupported_err();
     };
-    // SAFETY: documented class method on CMMotionActivityManager.
+    // SAFETY: documented class method on both CoreMotion managers.
     let status: isize = unsafe { msg_send![cls, authorizationStatus] };
     Ok(raw_from_motion(status))
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
+fn motion_prompt() -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
+    if let Err(err) = ensure_usage_keys(&["NSMotionUsageDescription"]) {
+        return Box::pin(ready(Err(err)));
+    }
+    let Some(cls) = motion_class() else {
+        return Box::pin(ready(unsupported_err()));
+    };
+    Box::pin(async move {
+        let current = motion_status()?;
+        if current != RawStatus::NotDetermined {
+            return Ok(current);
+        }
+        let handler = RcBlock::new(|_motion: *mut AnyObject, _error: *mut NSError| {});
+        // SAFETY: documented methods on CMHeadphoneMotionManager; starting updates makes macOS ask.
+        let manager: Retained<AnyObject> = unsafe { msg_send![cls, new] };
+        let queue = NSOperationQueue::mainQueue();
+        // SAFETY: as above.
+        unsafe {
+            let _: () = msg_send![
+                &*manager,
+                startDeviceMotionUpdatesToQueue: &*queue,
+                withHandler: &*handler
+            ];
+        }
+        let answer = decided(motion_status).await;
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![&*manager, stopDeviceMotionUpdates] };
+        answer
+    })
+}
+
+#[cfg(target_os = "ios")]
 fn motion_prompt() -> BackendFuture<'static, Result<RawStatus, PermissionsError>> {
     if let Err(err) = ensure_usage_keys(&["NSMotionUsageDescription"]) {
         return Box::pin(ready(Err(err)));
@@ -1111,7 +1180,7 @@ fn media_library_status() -> Result<RawStatus, PermissionsError> {
     let Some(cls) = media_library_class() else {
         return unsupported_err();
     };
-    // SAFETY: documented class method on MPMediaLibrary.
+    // SAFETY: documented class method on MPMediaLibrary and SKCloudServiceController.
     let status: isize = unsafe { msg_send![cls, authorizationStatus] };
     Ok(raw_from_media_library(status))
 }
@@ -1129,7 +1198,7 @@ fn media_library_prompt() -> BackendFuture<'static, Result<RawStatus, Permission
     let handler = RcBlock::new(move |status: isize| {
         finish_once(&slot, Ok(raw_from_media_library(status)));
     });
-    // SAFETY: documented class method on MPMediaLibrary.
+    // SAFETY: documented class method on MPMediaLibrary and SKCloudServiceController.
     unsafe {
         let _: () = msg_send![cls, requestAuthorization: &*handler];
     }
@@ -1568,6 +1637,54 @@ mod tests {
 
             let settings = backend.open_settings(kind).await.unwrap_err();
             assert_eq!(settings.kind(), ErrorKind::BridgeUnavailable, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn apple_bluetooth_prompt_needs_a_usage_string_in_a_bundled_app() {
+        let declared = |key: &str| key == "NSBluetoothAlwaysUsageDescription";
+        assert_eq!(
+            usage_keys_allow(true, &BLUETOOTH_USAGE_KEYS, declared),
+            Ok(())
+        );
+        assert_eq!(
+            usage_keys_allow(false, &BLUETOOTH_USAGE_KEYS, |_| false),
+            Ok(())
+        );
+        assert_eq!(
+            usage_keys_allow(true, &BLUETOOTH_USAGE_KEYS, |_| false)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Backend
+        );
+    }
+
+    #[test]
+    fn apple_kept_while_using_is_an_answer_not_a_timeout() {
+        assert_eq!(
+            unanswered_location(Permission::LocationAlways, 4),
+            Ok(RawStatus::Denied)
+        );
+        for (kind, initial) in [
+            (Permission::LocationAlways, 0),
+            (Permission::LocationWhenInUse, 0),
+            (Permission::Location, 4),
+        ] {
+            assert_eq!(
+                unanswered_location(kind, initial).unwrap_err().kind(),
+                ErrorKind::Timeout,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn apple_media_library_and_motion_are_read_on_macos() {
+        let backend = default_backend();
+        for kind in [Permission::MediaLibrary, Permission::Motion] {
+            let answer = backend.check(kind).await;
+            assert!(answer.is_ok(), "{kind:?} must have a status: {answer:?}");
         }
     }
 

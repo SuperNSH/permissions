@@ -14,7 +14,15 @@ Decided 2026-11-09. The brief's research found no Rust crate that covers runtime
 
 ### Platforms in scope: apple, android, windows, linux, web
 
-Decided 2026-11-09, amended 2026-12-05. Every platform now routes directly through native OS APIs without requiring NSH host bridge extensions: Apple calls `AVFoundation`, `Photos`, `CoreLocation`, `UserNotifications`, `CoreBluetooth`, `Speech`, `EventKit`, `Contacts`, `CoreMotion`, `MediaPlayer`, `AppTrackingTransparency`, `UIApplication`, and `NSWorkspace` via `objc2`; Android calls `checkSelfPermission`, `getPackageInfo`, `shouldShowRequestPermissionRationale`, `requestPermissions`, `NotificationManager`, and `Settings` intents over JNI; Windows calls `AppCapability`, Windows Registry `ConsentStore`/`AppPrivacy`, and `ShellExecuteW`; Web (`wasm32`) calls `web-sys` Permissions/Notification/MediaDevices/Geolocation/DeviceMotion APIs. Unsupported kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` immediately. Linux supports nothing by design: there is no permission broker to talk to, so every kind resolves `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` at once.
+Decided 2026-11-09, amended 2026-12-05. Every platform now routes directly through native OS APIs without requiring NSH host bridge extensions: Apple calls `AVFoundation`, `Photos`, `CoreLocation`, `UserNotifications`, `CoreBluetooth`, `Speech`, `EventKit`, `Contacts`, `CoreMotion`, `MediaPlayer`, `AppTrackingTransparency`, `UIApplication`, and `NSWorkspace` via `objc2`; Android calls `checkSelfPermission`, `getPackageInfo`, `shouldShowRequestPermissionRationale`, `requestPermissions`, `NotificationManager`, and `Settings` intents over JNI; Windows calls `AppCapability`, Windows Registry `ConsentStore`/`AppPrivacy`, and `ShellExecuteW`; Web (`wasm32`) calls `web-sys` Permissions/Notification/MediaDevices/Geolocation/DeviceMotion APIs. Unsupported kinds return `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` immediately. Linux was unsupported until 2026-12-27.
+
+### Linux answers every kind
+
+Decided 2026-12-27. Replaces "Linux supports nothing by design", which made portable code treat a working camera as missing. A kind is `granted` unless something real can refuse it. A Flatpak or confined Snap is limited by what it declares and asks through xdg-desktop-portal.
+
+### Android requests go through NSH
+
+Decided 2026-12-27. NSH gives Rust only the application context, so this crate cannot call `Activity.requestPermissions`. Requests use `nsh::permissions`, which remembers refusals Android will not ask about again. This replaces the window-focus polling and the rationale inference.
 
 ### NSH version: 0.8.1 unified root layout
 
@@ -27,6 +35,8 @@ Decided 2026-12-05. Bluetooth was already in the support matrix, but every produ
 ### The Android rationale rule was amended
 
 Decided 2026-11-09. The frozen contract's Android row was inverted against both references: after a raw denied answer on API 33+, react-native-permissions maps `shouldShowRequestPermissionRationale` true to `DENIED` and false to `BLOCKED` (`RNPermissionsModuleImpl.kt`), and permission_handler infers the same through `ActivityCompat.shouldShowRequestPermissionRationale` (`PermissionUtils.java`). The corrected rule, now the contract: rationale true resolves `denied` (the user denied without "don't ask again", so the dialog can still show) and rationale false resolves `permanentlyDenied` (the dialog will never show).
+
+Superseded on 2026-12-27 by "Android requests go through NSH": NSH reads the flag, not this crate.
 
 ### The targetSdk-32 notifications rule was amended
 

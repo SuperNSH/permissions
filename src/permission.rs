@@ -31,16 +31,11 @@ pub enum Platform {
 
 pub fn supports(platform: Platform, kind: Permission) -> bool {
     match platform {
-        Platform::Apple => true,
+        Platform::Apple | Platform::Linux | Platform::Windows => true,
         Platform::Android => !matches!(
             kind,
             Permission::PhotosAddOnly | Permission::Reminders | Permission::AppTrackingTransparency
         ),
-        Platform::Windows => matches!(
-            kind,
-            Permission::Camera | Permission::Microphone | Permission::Location
-        ),
-        Platform::Linux => false,
         Platform::Web => matches!(
             kind,
             Permission::Camera
@@ -161,8 +156,8 @@ mod tests {
                     MediaLibrary,
                 ],
             ),
-            (Platform::Windows, &[Camera, Microphone, Location]),
-            (Platform::Linux, &[]),
+            (Platform::Windows, &EVERY_KIND),
+            (Platform::Linux, &EVERY_KIND),
             (
                 Platform::Web,
                 &[Camera, Microphone, Location, Notifications, Motion],

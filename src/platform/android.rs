@@ -4,22 +4,15 @@ use std::sync::Arc;
 use std::future::ready;
 
 #[cfg(target_os = "android")]
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, MutexGuard, PoisonError},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{panic::catch_unwind, thread};
 
 #[cfg(target_os = "android")]
 use jni::{
     Env, JValue, jni_sig, jni_str,
     objects::{JObject, JObjectArray, JString},
-    sys::{jint, jsize},
+    sys::jint,
     vm::JavaVM,
 };
-#[cfg(target_os = "android")]
-use libc::{RTLD_NOW, c_char, c_int, c_void};
 
 use crate::{
     backend::{BackendFuture, PermissionBackend},
@@ -33,9 +26,8 @@ const LAST_LEGACY_TARGET: u32 = 32;
 const SDK_WITH_RUNTIME_BLUETOOTH: u32 = 31;
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const SDK_WITH_RUNTIME_MEDIA_IMAGES: u32 = 33;
-#[cfg(target_os = "android")]
-const SDK_WITH_PARTIAL_MEDIA_SELECTION: u32 = 34;
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
+const SDK_WITH_PARTIAL_MEDIA_SELECTION: u32 = 34;
 const SDK_WITH_BACKGROUND_LOCATION: u32 = 29;
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const SDK_WITH_ACTIVITY_RECOGNITION: u32 = 29;
@@ -91,17 +83,23 @@ const BODY_SENSORS: &str = "android.permission.BODY_SENSORS";
 const ACTIVITY_RECOGNITION: &str = "android.permission.ACTIVITY_RECOGNITION";
 
 #[cfg(target_os = "android")]
-const REQUEST_CODE: jint = 1001;
-#[cfg(target_os = "android")]
 const GET_PERMISSIONS: jint = 0x0000_1000;
 #[cfg(target_os = "android")]
 const PERMISSION_GRANTED: jint = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Full,
+    Partial,
+    Missing,
+}
+
 #[cfg(target_os = "android")]
-const DIALOG_POLL: Duration = Duration::from_millis(200);
-#[cfg(target_os = "android")]
-const DIALOG_WINDOW: Duration = Duration::from_secs(25);
-#[cfg(any(target_os = "android", test))]
-const DIALOG_GRACE_MS: u64 = 1500;
+impl From<jni::errors::Error> for PermissionsError {
+    fn from(_: jni::errors::Error) -> Self {
+        Self::new(ErrorKind::Backend)
+    }
+}
 
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 fn bluetooth_permissions(api: u32, target_sdk: u32) -> &'static [&'static str] {
@@ -259,7 +257,7 @@ fn runtime_permissions(
 }
 
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
-fn missing_permissions<'a>(required: &'a [&'a str], granted: &[bool]) -> Vec<&'a str> {
+fn missing_permissions<'a>(required: &[&'a str], granted: &[bool]) -> Vec<&'a str> {
     required
         .iter()
         .enumerate()
@@ -276,37 +274,51 @@ fn all_declared(required: &[&str], declared: &[String]) -> bool {
 }
 
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DialogPoll {
-    Waiting,
-    Granted,
-    Denied,
+fn any_suffices(kind: Permission, api: u32) -> bool {
+    matches!(kind, Permission::Location | Permission::LocationWhenInUse)
+        || (kind == Permission::LocationAlways && api < SDK_WITH_BACKGROUND_LOCATION)
 }
 
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
-fn poll_dialog(
-    granted: bool,
-    dialog_seen: bool,
-    focused: bool,
-    elapsed_ms: u64,
-    grace_ms: u64,
-) -> DialogPoll {
-    if granted {
-        return DialogPoll::Granted;
+fn access_from(
+    kind: Permission,
+    api: u32,
+    target_sdk: u32,
+    required: &[&str],
+    granted: &[bool],
+    user_selected: bool,
+) -> Access {
+    let missing = missing_permissions(required, granted);
+    if missing.is_empty() || (any_suffices(kind, api) && missing.len() < required.len()) {
+        return Access::Full;
     }
-    if !focused {
-        return DialogPoll::Waiting;
+    let selectable = api >= SDK_WITH_PARTIAL_MEDIA_SELECTION
+        && target_sdk >= SDK_WITH_RUNTIME_MEDIA_IMAGES
+        && missing
+            .iter()
+            .all(|name| *name == READ_MEDIA_IMAGES || *name == READ_MEDIA_VIDEO);
+    if selectable && user_selected {
+        Access::Partial
+    } else {
+        Access::Missing
     }
-    if dialog_seen || elapsed_ms >= grace_ms {
-        return DialogPoll::Denied;
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
+fn refused_for_good(kind: Permission, api: u32, refused: &[bool]) -> bool {
+    if any_suffices(kind, api) {
+        !refused.is_empty() && refused.iter().all(|&refused| refused)
+    } else {
+        refused.iter().any(|&refused| refused)
     }
-    DialogPoll::Waiting
 }
 
 pub trait AndroidRaw: Send + Sync {
     fn declared(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
-    fn rationale(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
+    fn access(&self, kind: Permission) -> BackendFuture<'_, Result<Access, PermissionsError>>;
+
+    fn refused(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
     fn restricted(&self) -> BackendFuture<'_, Result<bool, PermissionsError>>;
 
@@ -314,10 +326,7 @@ pub trait AndroidRaw: Send + Sync {
 
     fn target_sdk(&self) -> BackendFuture<'_, Result<u32, PermissionsError>>;
 
-    fn granted(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>>;
-
-    fn start_dialog(&self, kind: Permission)
-    -> BackendFuture<'_, Result<Status, PermissionsError>>;
+    fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
 
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>>;
 }
@@ -337,7 +346,11 @@ impl AndroidRaw for NshAndroidRaw {
         unavailable()
     }
 
-    fn rationale(&self, _kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
+    fn access(&self, _kind: Permission) -> BackendFuture<'_, Result<Access, PermissionsError>> {
+        unavailable()
+    }
+
+    fn refused(&self, _kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
         unavailable()
     }
 
@@ -353,14 +366,7 @@ impl AndroidRaw for NshAndroidRaw {
         unavailable()
     }
 
-    fn granted(&self, _kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-        unavailable()
-    }
-
-    fn start_dialog(
-        &self,
-        _kind: Permission,
-    ) -> BackendFuture<'_, Result<Status, PermissionsError>> {
+    fn prompt(&self, _kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
         unavailable()
     }
 
@@ -375,61 +381,14 @@ fn bridge_unavailable<T>() -> Result<T, PermissionsError> {
 }
 
 #[cfg(target_os = "android")]
-impl From<jni::errors::Error> for PermissionsError {
-    fn from(_: jni::errors::Error) -> Self {
-        Self::new(ErrorKind::Backend)
-    }
-}
-
-#[cfg(target_os = "android")]
-type GetCreatedVms = unsafe extern "C" fn(*mut *mut jni::sys::JavaVM, jsize, *mut jsize) -> jint;
-
-#[cfg(target_os = "android")]
-unsafe extern "C" {
-    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-}
-
-#[cfg(target_os = "android")]
-static CONTEXT: Mutex<bool> = Mutex::new(false);
-
-#[cfg(target_os = "android")]
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[cfg(target_os = "android")]
-fn find_vm() -> Result<*mut jni::sys::JavaVM, PermissionsError> {
-    // SAFETY: both names are valid C strings, and the symbol is called with the JNI signature.
-    unsafe {
-        let library = dlopen(c"libnativehelper.so".as_ptr(), RTLD_NOW);
-        if library.is_null() {
-            return bridge_unavailable();
-        }
-        let symbol = dlsym(library, c"JNI_GetCreatedJavaVMs".as_ptr());
-        if symbol.is_null() {
-            return bridge_unavailable();
-        }
-        let get: GetCreatedVms = std::mem::transmute::<*mut c_void, GetCreatedVms>(symbol);
-        let mut vm: *mut jni::sys::JavaVM = std::ptr::null_mut();
-        let mut count: jsize = 0;
-        if get(&raw mut vm, 1, &raw mut count) != 0 || count < 1 || vm.is_null() {
-            return bridge_unavailable();
-        }
-        Ok(vm)
-    }
-}
-
-#[cfg(target_os = "android")]
-fn with_vm<R>(
-    vm: *mut jni::sys::JavaVM,
+fn attached<R>(
     work: impl FnOnce(&mut Env<'_>) -> Result<R, PermissionsError>,
 ) -> Result<R, PermissionsError> {
-    if vm.is_null() {
+    let Ok(context) = catch_unwind(ndk_context::android_context) else {
         return bridge_unavailable();
-    }
-    // SAFETY: the pointer came from the runtime's own VM list and is only used to attach.
-    let vm = unsafe { JavaVM::from_raw(vm) };
+    };
+    // SAFETY: ndk-context holds the process's own VM for as long as the process runs.
+    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
     vm.attach_current_thread(|env| {
         let result = work(env);
         if env.exception_check() {
@@ -440,60 +399,14 @@ fn with_vm<R>(
 }
 
 #[cfg(target_os = "android")]
-fn ensure_context() -> Result<(), PermissionsError> {
-    let mut ready = lock(&CONTEXT);
-    if *ready {
-        return Ok(());
-    }
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let probe = catch_unwind(AssertUnwindSafe(ndk_context::android_context));
-    std::panic::set_hook(previous);
-    if probe.is_ok() {
-        *ready = true;
-        return Ok(());
-    }
-    let vm = find_vm()?;
-    let context = with_vm(vm, |env| {
-        let application = env
-            .call_static_method(
-                jni_str!("android/app/ActivityThread"),
-                jni_str!("currentApplication"),
-                jni_sig!("()Landroid/app/Application;"),
-                &[],
-            )?
-            .l()?;
-        if application.is_null() {
-            return bridge_unavailable();
-        }
-        let global = env.new_global_ref(application)?;
-        Ok::<_, PermissionsError>(global.into_raw().cast::<c_void>())
-    })?;
-    // SAFETY: the VM and the application are the process's own, and the probe showed neither is set.
-    unsafe { ndk_context::initialize_android_context(vm.cast(), context) };
-    *ready = true;
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-fn attached<R>(
-    work: impl FnOnce(&mut Env<'_>) -> Result<R, PermissionsError>,
-) -> Result<R, PermissionsError> {
-    ensure_context()?;
-    let vm = ndk_context::android_context().vm();
-    with_vm(vm.cast(), work)
-}
-
-#[cfg(target_os = "android")]
-fn dispatched<R: Send + 'static>(
-    work: impl FnOnce(&mut Env<'_>) -> Result<R, PermissionsError> + Send + 'static,
+fn off_thread<R: Send + 'static>(
+    work: impl FnOnce() -> Result<R, PermissionsError> + Send + 'static,
 ) -> BackendFuture<'static, Result<R, PermissionsError>> {
     let (answered, listening) = tokio::sync::oneshot::channel();
     let spawned = thread::Builder::new()
         .name("nsh-permissions-android".to_owned())
         .spawn(move || {
-            let answer = attached(work);
-            let _ = answered.send(answer);
+            let _ = answered.send(work());
         });
     Box::pin(async move {
         if spawned.is_err() {
@@ -502,6 +415,24 @@ fn dispatched<R: Send + 'static>(
         listening
             .await
             .unwrap_or_else(|_| Err(PermissionsError::new(ErrorKind::Backend)))
+    })
+}
+
+#[cfg(target_os = "android")]
+fn dispatched<R: Send + 'static>(
+    work: impl FnOnce(&mut Env<'_>) -> Result<R, PermissionsError> + Send + 'static,
+) -> BackendFuture<'static, Result<R, PermissionsError>> {
+    off_thread(move || attached(work))
+}
+
+#[cfg(target_os = "android")]
+fn prompt_error(error: nsh::permissions::PermissionError) -> PermissionsError {
+    use nsh::permissions::PermissionError;
+    PermissionsError::new(match error {
+        PermissionError::NotStarted | PermissionError::NoActivity(_) => {
+            ErrorKind::BridgeUnavailable
+        }
+        _ => ErrorKind::Backend,
     })
 }
 
@@ -525,93 +456,6 @@ fn sdk_int(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
         )?
         .i()?;
     Ok(value.max(0) as u32)
-}
-
-#[cfg(target_os = "android")]
-fn current_activity<'local>(env: &mut Env<'local>) -> Option<JObject<'local>> {
-    let walked = (|| {
-        let thread = env
-            .call_static_method(
-                jni_str!("android/app/ActivityThread"),
-                jni_str!("currentActivityThread"),
-                jni_sig!("()Landroid/app/ActivityThread;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let records = env
-            .get_field(
-                &thread,
-                jni_str!("mActivities"),
-                jni_sig!("Landroid/util/ArrayMap;"),
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let values = env
-            .call_method(
-                &records,
-                jni_str!("values"),
-                jni_sig!("()Ljava/util/Collection;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let iterator = env
-            .call_method(
-                &values,
-                jni_str!("iterator"),
-                jni_sig!("()Ljava/util/Iterator;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let mut paused = None;
-        while env
-            .call_method(&iterator, jni_str!("hasNext"), jni_sig!("()Z"), &[])
-            .ok()?
-            .z()
-            .ok()?
-        {
-            let record = env
-                .call_method(
-                    &iterator,
-                    jni_str!("next"),
-                    jni_sig!("()Ljava/lang/Object;"),
-                    &[],
-                )
-                .ok()?
-                .l()
-                .ok()?;
-            let activity = env
-                .get_field(
-                    &record,
-                    jni_str!("activity"),
-                    jni_sig!("Landroid/app/Activity;"),
-                )
-                .and_then(|value| value.l())
-                .ok()?;
-            if activity.is_null() {
-                continue;
-            }
-            let paused_now = env
-                .get_field(&record, jni_str!("paused"), jni_sig!("Z"))
-                .and_then(|value| value.z())
-                .ok()?;
-            if !paused_now {
-                return Some(activity);
-            }
-            paused.get_or_insert(activity);
-        }
-        paused
-    })();
-    if walked.is_none() && env.exception_check() {
-        env.exception_clear();
-    }
-    walked
 }
 
 #[cfg(target_os = "android")]
@@ -721,39 +565,53 @@ fn notifications_enabled(
 }
 
 #[cfg(target_os = "android")]
-fn kind_granted(
-    env: &mut Env<'_>,
-    context: &JObject<'_>,
-    kind: Permission,
+struct Required {
     api: u32,
-    target: u32,
-    required: &[&str],
-) -> Result<bool, PermissionsError> {
-    if kind == Permission::Notifications
+    missing: Vec<&'static str>,
+    access: Access,
+}
+
+#[cfg(target_os = "android")]
+fn read_required(env: &mut Env<'_>, kind: Permission) -> Result<Required, PermissionsError> {
+    let api = sdk_int(env)?;
+    let target = target_sdk_int(env)?;
+    let manifest = manifest_permissions(env)?;
+    let names = runtime_permissions(kind, api, target, &manifest);
+    let context = app_context(env)?;
+    let flags = granted_flags(env, &context, &names)?;
+    let missing = missing_permissions(&names, &flags);
+    let access = if kind == Permission::Notifications
         && (api < SDK_WITH_RUNTIME_NOTIFICATIONS || target <= LAST_LEGACY_TARGET)
     {
-        return notifications_enabled(env, context);
-    }
-    if required.is_empty() {
-        return Ok(true);
-    }
-    let flags = granted_flags(env, context, required)?;
-    if matches!(kind, Permission::Location | Permission::LocationWhenInUse)
-        || (kind == Permission::LocationAlways && api < SDK_WITH_BACKGROUND_LOCATION)
-    {
-        return Ok(flags.iter().any(|&granted| granted));
-    }
-    if kind == Permission::Photos
-        && api >= SDK_WITH_PARTIAL_MEDIA_SELECTION
-        && target >= SDK_WITH_RUNTIME_MEDIA_IMAGES
-    {
-        if flags.iter().all(|&granted| granted) {
-            return Ok(true);
+        if notifications_enabled(env, &context)? {
+            Access::Full
+        } else {
+            Access::Missing
         }
-        let partial: JObject<'_> = JString::from_str(env, READ_MEDIA_VISUAL_USER_SELECTED)?.into();
-        return permission_granted(env, context, &partial);
+    } else {
+        let selected: JObject<'_> = JString::from_str(env, READ_MEDIA_VISUAL_USER_SELECTED)?.into();
+        let user_selected = permission_granted(env, &context, &selected)?;
+        access_from(kind, api, target, &names, &flags, user_selected)
+    };
+    Ok(Required {
+        api,
+        missing,
+        access,
+    })
+}
+
+#[cfg(target_os = "android")]
+fn read_refused(kind: Permission) -> Result<bool, PermissionsError> {
+    let required = attached(move |env| read_required(env, kind))?;
+    if required.missing.is_empty() {
+        return Ok(false);
     }
-    Ok(missing_permissions(required, &flags).is_empty())
+    let states = nsh::permissions::states(&required.missing).map_err(prompt_error)?;
+    let refused: Vec<bool> = states
+        .iter()
+        .map(|state| *state == nsh::permissions::Permission::Denied)
+        .collect();
+    Ok(refused_for_good(kind, required.api, &refused))
 }
 
 #[cfg(target_os = "android")]
@@ -762,49 +620,6 @@ fn read_declared(env: &mut Env<'_>, kind: Permission) -> Result<bool, Permission
     let target = target_sdk_int(env)?;
     let names = manifest_permissions(env)?;
     Ok(is_declared_in_manifest(kind, api, target, &names))
-}
-
-#[cfg(target_os = "android")]
-fn read_granted(env: &mut Env<'_>, kind: Permission) -> Result<bool, PermissionsError> {
-    let api = sdk_int(env)?;
-    let target = target_sdk_int(env)?;
-    let manifest = manifest_permissions(env)?;
-    let required = runtime_permissions(kind, api, target, &manifest);
-    let context = app_context(env)?;
-    kind_granted(env, &context, kind, api, target, &required)
-}
-
-#[cfg(target_os = "android")]
-fn read_rationale(env: &mut Env<'_>, kind: Permission) -> Result<bool, PermissionsError> {
-    let api = sdk_int(env)?;
-    let target = target_sdk_int(env)?;
-    let manifest = manifest_permissions(env)?;
-    let required = runtime_permissions(kind, api, target, &manifest);
-    if required.is_empty() {
-        return Ok(false);
-    }
-    let context = app_context(env)?;
-    let Some(activity) = current_activity(env) else {
-        return Ok(false);
-    };
-    for name in required {
-        let permission: JObject<'_> = JString::from_str(env, name)?.into();
-        if permission_granted(env, &context, &permission)? {
-            continue;
-        }
-        let rationale = env
-            .call_method(
-                &activity,
-                jni_str!("shouldShowRequestPermissionRationale"),
-                jni_sig!("(Ljava/lang/String;)Z"),
-                &[JValue::Object(&permission)],
-            )?
-            .z()?;
-        if rationale {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(target_os = "android")]
@@ -832,77 +647,6 @@ fn target_sdk_int(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
 #[cfg(target_os = "android")]
 fn read_target_sdk(env: &mut Env<'_>) -> Result<u32, PermissionsError> {
     target_sdk_int(env)
-}
-
-#[cfg(target_os = "android")]
-fn request_array<'local>(
-    env: &mut Env<'local>,
-    required: &[&str],
-) -> Result<JObjectArray<'local, JString<'local>>, PermissionsError> {
-    let first = JString::from_str(env, required[0])?;
-    let array = JObjectArray::<JString>::new(env, required.len(), &first)?;
-    for (index, name) in required.iter().enumerate().skip(1) {
-        let element = JString::from_str(env, *name)?;
-        array.set_element(env, index, &element)?;
-    }
-    Ok(array)
-}
-
-#[cfg(target_os = "android")]
-fn run_dialog(env: &mut Env<'_>, kind: Permission) -> Result<Status, PermissionsError> {
-    let api = sdk_int(env)?;
-    let target = target_sdk_int(env)?;
-    let manifest = manifest_permissions(env)?;
-    let required = runtime_permissions(kind, api, target, &manifest);
-    let context = app_context(env)?;
-    if kind_granted(env, &context, kind, api, target, &required)? {
-        return Ok(Status::Granted);
-    }
-    let flags = granted_flags(env, &context, &required)?;
-    let missing = missing_permissions(&required, &flags);
-    if missing.is_empty() {
-        return Ok(Status::Granted);
-    }
-    let Some(activity) = current_activity(env) else {
-        return bridge_unavailable();
-    };
-    let focused = env
-        .call_method(&activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?
-        .z()?;
-    if !focused {
-        return bridge_unavailable();
-    }
-    let requested = request_array(env, &missing)?;
-    env.call_method(
-        &activity,
-        jni_str!("requestPermissions"),
-        jni_sig!("([Ljava/lang/String;I)V"),
-        &[
-            JValue::Object(requested.as_ref()),
-            JValue::Int(REQUEST_CODE),
-        ],
-    )?;
-    let started = Instant::now();
-    let mut dialog_seen = false;
-    loop {
-        let granted = kind_granted(env, &context, kind, api, target, &required)?;
-        let focused = env
-            .call_method(&activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?
-            .z()?;
-        if !focused {
-            dialog_seen = true;
-        }
-        let elapsed = started.elapsed().as_millis() as u64;
-        match poll_dialog(granted, dialog_seen, focused, elapsed, DIALOG_GRACE_MS) {
-            DialogPoll::Granted => return Ok(Status::Granted),
-            DialogPoll::Denied => return Ok(Status::Denied),
-            DialogPoll::Waiting => {}
-        }
-        if started.elapsed() >= DIALOG_WINDOW {
-            return Err(PermissionsError::new(ErrorKind::Timeout));
-        }
-        thread::sleep(DIALOG_POLL);
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -992,8 +736,12 @@ impl AndroidRaw for NshAndroidRaw {
         dispatched(move |env| read_declared(env, kind))
     }
 
-    fn rationale(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-        dispatched(move |env| read_rationale(env, kind))
+    fn access(&self, kind: Permission) -> BackendFuture<'_, Result<Access, PermissionsError>> {
+        dispatched(move |env| Ok(read_required(env, kind)?.access))
+    }
+
+    fn refused(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
+        off_thread(move || read_refused(kind))
     }
 
     fn restricted(&self) -> BackendFuture<'_, Result<bool, PermissionsError>> {
@@ -1008,15 +756,14 @@ impl AndroidRaw for NshAndroidRaw {
         dispatched(read_target_sdk)
     }
 
-    fn granted(&self, kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-        dispatched(move |env| read_granted(env, kind))
-    }
-
-    fn start_dialog(
-        &self,
-        kind: Permission,
-    ) -> BackendFuture<'_, Result<Status, PermissionsError>> {
-        dispatched(move |env| run_dialog(env, kind))
+    fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
+        Box::pin(async move {
+            let required = dispatched(move |env| read_required(env, kind)).await?;
+            nsh::permissions::request(&required.missing)
+                .await
+                .map(drop)
+                .map_err(prompt_error)
+        })
     }
 
     fn open_settings(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
@@ -1041,18 +788,31 @@ impl<R: AndroidRaw> AndroidBridge<R> {
         }
     }
 
-    async fn dialog_status(&self, kind: Permission) -> Result<Status, PermissionsError> {
-        match self.raw.start_dialog(kind).await? {
-            Status::Granted => Ok(Status::Granted),
-            Status::Denied => {
-                if infers_denial(kind) && !self.raw.rationale(kind).await? {
-                    Ok(Status::PermanentlyDenied)
-                } else {
-                    Ok(Status::Denied)
-                }
-            }
-            _ => Err(PermissionsError::new(ErrorKind::Backend)),
+    async fn current_status(&self, kind: Permission) -> Result<Status, PermissionsError> {
+        Ok(match self.raw.access(kind).await? {
+            Access::Full => Status::Granted,
+            Access::Partial => Status::Limited,
+            Access::Missing if self.raw.refused(kind).await? => Status::PermanentlyDenied,
+            Access::Missing => Status::Denied,
+        })
+    }
+
+    async fn settled_status(&self, kind: Permission) -> Result<Option<Status>, PermissionsError> {
+        Self::gate(kind)?;
+        if !self.raw.declared(kind).await? {
+            return Ok(Some(Status::PermanentlyDenied));
         }
+        if self.raw.restricted().await? {
+            return Ok(Some(Status::Restricted));
+        }
+        if kind == Permission::Notifications && self.legacy_notifications().await? {
+            return Ok(Some(if self.raw.access(kind).await? == Access::Full {
+                Status::Granted
+            } else {
+                Status::PermanentlyDenied
+            }));
+        }
+        Ok(None)
     }
 
     async fn legacy_notifications(&self) -> Result<bool, PermissionsError> {
@@ -1061,56 +821,36 @@ impl<R: AndroidRaw> AndroidBridge<R> {
     }
 
     async fn check_status(&self, kind: Permission) -> Result<Status, PermissionsError> {
-        Self::gate(kind)?;
-        if !self.raw.declared(kind).await? {
-            return Ok(Status::PermanentlyDenied);
+        match self.settled_status(kind).await? {
+            Some(status) => Ok(status),
+            None => self.current_status(kind).await,
         }
-        if self.raw.restricted().await? {
-            return Ok(Status::Restricted);
-        }
-        if kind == Permission::Notifications && self.legacy_notifications().await? {
-            return Ok(if self.raw.granted(kind).await? {
-                Status::Granted
-            } else {
-                Status::PermanentlyDenied
-            });
-        }
-        if self.raw.granted(kind).await? {
-            return Ok(Status::Granted);
-        }
-        Ok(Status::Denied)
     }
 
     async fn request_status(&self, kind: Permission) -> Result<Status, PermissionsError> {
-        Self::gate(kind)?;
-        if !self.raw.declared(kind).await? {
-            return Ok(Status::PermanentlyDenied);
+        if let Some(status) = self.settled_status(kind).await? {
+            return Ok(status);
         }
-        if self.raw.restricted().await? {
-            return Ok(Status::Restricted);
+        if self.raw.access(kind).await? != Access::Missing {
+            return self.current_status(kind).await;
         }
-        if kind == Permission::Notifications && self.legacy_notifications().await? {
-            return Ok(if self.raw.granted(kind).await? {
-                Status::Granted
-            } else {
-                Status::PermanentlyDenied
-            });
+        if kind == Permission::LocationAlways
+            && self.raw.api_level().await? >= SDK_WITH_BACKGROUND_LOCATION
+        {
+            let foreground = Permission::LocationWhenInUse;
+            if !self.raw.declared(foreground).await? {
+                return Ok(Status::PermanentlyDenied);
+            }
+            if self.raw.access(foreground).await? == Access::Missing {
+                self.raw.prompt(foreground).await?;
+                if self.raw.access(foreground).await? == Access::Missing {
+                    return self.current_status(foreground).await;
+                }
+            }
         }
-        if self.raw.granted(kind).await? {
-            return Ok(Status::Granted);
-        }
-        self.dialog_status(kind).await
+        self.raw.prompt(kind).await?;
+        self.current_status(kind).await
     }
-}
-
-fn infers_denial(kind: Permission) -> bool {
-    matches!(
-        kind,
-        Permission::Notifications
-            | Permission::LocationAlways
-            | Permission::LocationWhenInUse
-            | Permission::Bluetooth
-    )
 }
 
 impl<R: AndroidRaw> PermissionBackend for AndroidBridge<R> {
@@ -1141,12 +881,13 @@ mod tests {
 
     struct Script {
         declared: bool,
-        rationale: bool,
+        refused: bool,
         restricted: bool,
-        granted: bool,
+        access: Access,
+        held: Vec<Permission>,
+        answer: Access,
         api: u32,
         target: u32,
-        answer: Status,
         dialogs: Arc<Mutex<Vec<Permission>>>,
     }
 
@@ -1154,12 +895,13 @@ mod tests {
         fn modern_device() -> Self {
             Self {
                 declared: true,
-                rationale: false,
+                refused: false,
                 restricted: false,
-                granted: true,
+                access: Access::Full,
+                held: Vec::new(),
+                answer: Access::Full,
                 api: SDK_WITH_RUNTIME_NOTIFICATIONS + 1,
                 target: SDK_WITH_RUNTIME_NOTIFICATIONS + 1,
-                answer: Status::Granted,
                 dialogs: Arc::new(Mutex::new(Vec::new())),
             }
         }
@@ -1174,11 +916,23 @@ mod tests {
             done(self.declared)
         }
 
-        fn rationale(
-            &self,
-            _kind: Permission,
-        ) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-            done(self.rationale)
+        fn access(&self, kind: Permission) -> BackendFuture<'_, Result<Access, PermissionsError>> {
+            let prompted = self
+                .dialogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&kind);
+            done(if self.held.contains(&kind) {
+                Access::Full
+            } else if prompted {
+                self.answer
+            } else {
+                self.access
+            })
+        }
+
+        fn refused(&self, _kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
+            done(self.refused)
         }
 
         fn restricted(&self) -> BackendFuture<'_, Result<bool, PermissionsError>> {
@@ -1193,19 +947,12 @@ mod tests {
             done(self.target)
         }
 
-        fn granted(&self, _kind: Permission) -> BackendFuture<'_, Result<bool, PermissionsError>> {
-            done(self.granted)
-        }
-
-        fn start_dialog(
-            &self,
-            kind: Permission,
-        ) -> BackendFuture<'_, Result<Status, PermissionsError>> {
+        fn prompt(&self, kind: Permission) -> BackendFuture<'_, Result<(), PermissionsError>> {
             self.dialogs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(kind);
-            done(self.answer)
+            done(())
         }
 
         fn open_settings(
@@ -1227,6 +974,13 @@ mod tests {
 
     fn started(dialogs: &Arc<Mutex<Vec<Permission>>>) -> usize {
         dialogs.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    fn asked(dialogs: &Arc<Mutex<Vec<Permission>>>) -> Vec<Permission> {
+        dialogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[test]
@@ -1408,59 +1162,10 @@ mod tests {
         assert!(!all_declared(required, &[]));
     }
 
-    #[test]
-    fn android_bluetooth_dialog_open_is_not_permanent() {
-        for elapsed in [0, 200, 2_000, 10_000, 24_000] {
-            assert_eq!(
-                poll_dialog(false, false, false, elapsed, DIALOG_GRACE_MS),
-                DialogPoll::Waiting,
-                "a focused-loss dialog is still open at {elapsed} ms"
-            );
-        }
-    }
-
-    #[test]
-    fn android_bluetooth_dialog_dismissed_is_denied() {
-        assert_eq!(
-            poll_dialog(false, true, true, 2_000, DIALOG_GRACE_MS),
-            DialogPoll::Denied
-        );
-        assert_eq!(
-            poll_dialog(false, true, false, 2_000, DIALOG_GRACE_MS),
-            DialogPoll::Waiting,
-            "the dialog is still open"
-        );
-    }
-
-    #[test]
-    fn android_bluetooth_dialog_never_shown_waits_for_grace() {
-        assert_eq!(
-            poll_dialog(false, false, true, DIALOG_GRACE_MS - 1, DIALOG_GRACE_MS),
-            DialogPoll::Waiting
-        );
-        assert_eq!(
-            poll_dialog(false, false, true, DIALOG_GRACE_MS, DIALOG_GRACE_MS),
-            DialogPoll::Denied
-        );
-    }
-
-    #[test]
-    fn android_bluetooth_request_granted() {
-        assert_eq!(
-            poll_dialog(true, false, true, 0, DIALOG_GRACE_MS),
-            DialogPoll::Granted
-        );
-        assert_eq!(
-            poll_dialog(true, false, false, 0, DIALOG_GRACE_MS),
-            DialogPoll::Granted
-        );
-    }
-
     #[tokio::test]
     async fn android_bluetooth_check_does_not_start_dialog() {
         let (backend, dialogs) = bridged(|script| {
-            script.granted = false;
-            script.rationale = false;
+            script.access = Access::Missing;
         });
         assert_eq!(
             backend.check(Permission::Bluetooth).await,
@@ -1492,9 +1197,9 @@ mod tests {
     #[tokio::test]
     async fn android_bluetooth_denied_request_is_permanent() {
         let (backend, dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = false;
+            script.access = Access::Missing;
+            script.answer = Access::Missing;
+            script.refused = true;
         });
         assert_eq!(
             backend.request(Permission::Bluetooth).await,
@@ -1504,11 +1209,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn android_notification_denial_is_inferred_from_rationale() {
+    async fn android_notification_refusal_is_permanent_once_nsh_remembers_it() {
         let (backend, dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = true;
+            script.access = Access::Missing;
+            script.answer = Access::Missing;
         });
         assert_eq!(
             backend.check(Permission::Notifications).await,
@@ -1521,14 +1225,23 @@ mod tests {
         );
         assert_eq!(started(&dialogs), 1);
 
-        let (backend, _dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = false;
+        let (backend, dialogs) = bridged(|script| {
+            script.access = Access::Missing;
+            script.answer = Access::Missing;
+            script.refused = true;
         });
+        assert_eq!(
+            backend.check(Permission::Notifications).await,
+            Ok(Status::PermanentlyDenied)
+        );
         assert_eq!(
             backend.request(Permission::Notifications).await,
             Ok(Status::PermanentlyDenied)
+        );
+        assert_eq!(
+            started(&dialogs),
+            1,
+            "a request still asks, in case the settings were reset"
         );
     }
 
@@ -1609,7 +1322,7 @@ mod tests {
 
     #[tokio::test]
     async fn android_granted_dialog_maps_to_granted() {
-        let (backend, dialogs) = bridged(|script| script.granted = false);
+        let (backend, dialogs) = bridged(|script| script.access = Access::Missing);
         assert_eq!(backend.check(Permission::Camera).await, Ok(Status::Denied));
         assert_eq!(started(&dialogs), 0, "check never shows a dialog");
         assert_eq!(
@@ -1641,7 +1354,7 @@ mod tests {
     async fn android_legacy_notifications_disabled_are_permanent() {
         let (backend, dialogs) = bridged(|script| {
             script.api = SDK_WITH_RUNTIME_NOTIFICATIONS - 1;
-            script.granted = false;
+            script.access = Access::Missing;
         });
         assert_eq!(
             backend.check(Permission::Notifications).await,
@@ -1655,73 +1368,173 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn android_location_denials_read_the_rationale() {
-        let (backend, _dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = true;
-        });
-        assert_eq!(
-            backend.request(Permission::LocationAlways).await,
-            Ok(Status::Denied)
-        );
-        assert_eq!(
-            backend.request(Permission::LocationWhenInUse).await,
-            Ok(Status::Denied)
-        );
-        assert_eq!(
-            backend.request(Permission::Location).await,
-            Ok(Status::Denied)
-        );
-
-        let (backend, _dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = false;
-        });
-        assert_eq!(
-            backend.request(Permission::LocationAlways).await,
-            Ok(Status::PermanentlyDenied)
-        );
-        assert_eq!(
-            backend.request(Permission::LocationWhenInUse).await,
-            Ok(Status::PermanentlyDenied)
-        );
-        assert_eq!(
-            backend.request(Permission::Location).await,
-            Ok(Status::Denied)
-        );
+    async fn android_location_denials_follow_the_remembered_refusal() {
+        let kinds = [
+            Permission::LocationAlways,
+            Permission::LocationWhenInUse,
+            Permission::Location,
+        ];
+        for (refused, expected) in [(false, Status::Denied), (true, Status::PermanentlyDenied)] {
+            for kind in kinds {
+                let (backend, _dialogs) = bridged(|script| {
+                    script.access = Access::Missing;
+                    script.answer = Access::Missing;
+                    script.refused = refused;
+                });
+                assert_eq!(backend.request(kind).await, Ok(expected), "{kind:?}");
+            }
+        }
     }
 
     #[tokio::test]
-    async fn android_camera_denial_stays_denied() {
+    async fn android_every_dialog_kind_reports_a_permanent_refusal() {
+        for (refused, expected) in [(false, Status::Denied), (true, Status::PermanentlyDenied)] {
+            let (backend, dialogs) = bridged(|script| {
+                script.access = Access::Missing;
+                script.answer = Access::Missing;
+                script.refused = refused;
+            });
+            for kind in [
+                Permission::Camera,
+                Permission::Microphone,
+                Permission::Speech,
+                Permission::Photos,
+                Permission::MediaLibrary,
+                Permission::Calendar,
+                Permission::Contacts,
+                Permission::Motion,
+            ] {
+                assert_eq!(backend.check(kind).await, Ok(expected), "{kind:?}");
+                assert_eq!(backend.request(kind).await, Ok(expected), "{kind:?}");
+            }
+            assert_eq!(started(&dialogs), 8);
+        }
+    }
+
+    #[tokio::test]
+    async fn android_background_location_asks_for_foreground_first() {
+        let (backend, dialogs) = bridged(|script| script.access = Access::Missing);
+        assert_eq!(
+            backend.request(Permission::LocationAlways).await,
+            Ok(Status::Granted)
+        );
+        assert_eq!(
+            asked(&dialogs),
+            [Permission::LocationWhenInUse, Permission::LocationAlways]
+        );
+
         let (backend, dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Denied;
-            script.rationale = false;
+            script.access = Access::Missing;
+            script.answer = Access::Missing;
         });
-        assert_eq!(backend.check(Permission::Camera).await, Ok(Status::Denied));
         assert_eq!(
-            backend.request(Permission::Calendar).await,
+            backend.request(Permission::LocationAlways).await,
             Ok(Status::Denied)
         );
-        assert_eq!(started(&dialogs), 1);
+        assert_eq!(asked(&dialogs), [Permission::LocationWhenInUse]);
+
+        let (backend, dialogs) = bridged(|script| {
+            script.access = Access::Missing;
+            script.held = vec![Permission::LocationWhenInUse];
+        });
+        assert_eq!(
+            backend.request(Permission::LocationAlways).await,
+            Ok(Status::Granted)
+        );
+        assert_eq!(asked(&dialogs), [Permission::LocationAlways]);
+
+        let (backend, dialogs) = bridged(|script| {
+            script.access = Access::Missing;
+            script.api = SDK_WITH_BACKGROUND_LOCATION - 1;
+            script.target = SDK_WITH_BACKGROUND_LOCATION - 1;
+        });
+        assert_eq!(
+            backend.request(Permission::LocationAlways).await,
+            Ok(Status::Granted)
+        );
+        assert_eq!(asked(&dialogs), [Permission::LocationAlways]);
     }
 
     #[tokio::test]
-    async fn android_dialog_answers_outside_the_seam_are_backend_errors() {
+    async fn android_partial_media_selection_is_limited() {
+        let (backend, dialogs) = bridged(|script| script.access = Access::Partial);
+        for kind in [Permission::Photos, Permission::MediaLibrary] {
+            assert_eq!(backend.check(kind).await, Ok(Status::Limited));
+            assert_eq!(backend.request(kind).await, Ok(Status::Limited));
+        }
+        assert_eq!(started(&dialogs), 0);
+
         let (backend, _dialogs) = bridged(|script| {
-            script.granted = false;
-            script.answer = Status::Restricted;
+            script.access = Access::Missing;
+            script.answer = Access::Partial;
         });
         assert_eq!(
-            backend
-                .request(Permission::Camera)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::Backend
+            backend.request(Permission::Photos).await,
+            Ok(Status::Limited)
         );
+    }
+
+    #[test]
+    fn android_selected_photos_are_partial_access() {
+        let images = [READ_MEDIA_IMAGES];
+        let library = [READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_AUDIO];
+        let photos = Permission::Photos;
+        assert_eq!(
+            access_from(photos, 34, 34, &images, &[false], true),
+            Access::Partial
+        );
+        assert_eq!(
+            access_from(photos, 34, 34, &images, &[true], true),
+            Access::Full
+        );
+        assert_eq!(
+            access_from(photos, 34, 34, &images, &[false], false),
+            Access::Missing
+        );
+        assert_eq!(
+            access_from(photos, 33, 34, &images, &[false], true),
+            Access::Missing
+        );
+        let media = Permission::MediaLibrary;
+        assert_eq!(
+            access_from(media, 34, 34, &library, &[false, false, true], true),
+            Access::Partial
+        );
+        assert_eq!(
+            access_from(media, 34, 34, &library, &[false, false, false], true),
+            Access::Missing,
+            "a photo selection says nothing about audio"
+        );
+    }
+
+    #[test]
+    fn android_one_location_permission_is_enough_below_background() {
+        let both = [ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION];
+        let here = Permission::Location;
+        assert_eq!(
+            access_from(here, 34, 34, &both, &[false, true], false),
+            Access::Full
+        );
+        assert_eq!(
+            access_from(here, 34, 34, &both, &[false, false], false),
+            Access::Missing
+        );
+        assert!(!refused_for_good(here, 34, &[true, false]));
+        assert!(refused_for_good(here, 34, &[true, true]));
+        assert!(!refused_for_good(here, 34, &[]));
+        let contacts = [READ_CONTACTS, WRITE_CONTACTS];
+        assert_eq!(
+            access_from(
+                Permission::Contacts,
+                34,
+                34,
+                &contacts,
+                &[true, false],
+                false
+            ),
+            Access::Missing
+        );
+        assert!(refused_for_good(Permission::Contacts, 34, &[false, true]));
     }
 
     #[tokio::test]
@@ -1763,36 +1576,19 @@ mod tests {
             ErrorKind::BridgeUnavailable
         );
         let raw = NshAndroidRaw;
-        assert_eq!(
-            raw.declared(Permission::Camera).await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.rationale(Permission::Camera).await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.restricted().await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.api_level().await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.target_sdk().await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.granted(Permission::Camera).await.unwrap_err().kind(),
-            ErrorKind::BridgeUnavailable
-        );
-        assert_eq!(
-            raw.start_dialog(Permission::Camera)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::BridgeUnavailable
-        );
+        for error in [
+            raw.declared(Permission::Camera).await.err(),
+            raw.access(Permission::Camera).await.err(),
+            raw.refused(Permission::Camera).await.err(),
+            raw.restricted().await.err(),
+            raw.api_level().await.err(),
+            raw.target_sdk().await.err(),
+            raw.prompt(Permission::Camera).await.err(),
+        ] {
+            assert_eq!(
+                error.map(|error| error.kind()),
+                Some(ErrorKind::BridgeUnavailable)
+            );
+        }
     }
 }

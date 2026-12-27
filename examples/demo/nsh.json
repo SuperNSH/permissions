@@ -57,7 +57,9 @@
       "NSLocationWhenInUseUsageDescription": "The demo checks and requests location access.",
       "NSBluetoothAlwaysUsageDescription": "The demo checks and requests Bluetooth access.",
       "NSCalendarsUsageDescription": "The demo checks and requests calendar access.",
-      "NSContactsUsageDescription": "The demo checks and requests contacts access."
+      "NSContactsUsageDescription": "The demo checks and requests contacts access.",
+      "NSAppleMusicUsageDescription": "The demo checks and requests media library access.",
+      "NSMotionUsageDescription": "The demo checks and requests motion access."
     }
   }
 }
