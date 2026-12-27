@@ -76,8 +76,18 @@ test("check maps the query states, and a decided kind is never re-prompted", asy
     const permissions = permissionsService(state);
     const notification = notificationService("granted");
     const backend = webBackend({ permissions: permissions.service, notification: notification.service });
-    expect(await backend.check("camera")).toBe(state === "granted" ? "granted" : "denied");
-    expect(await backend.request("camera")).toBe(state === "granted" ? "granted" : "denied");
+    let asked = 0;
+    const mediaDevices = {
+      getUserMedia: async () => {
+        asked += 1;
+        throw Object.assign(new Error("refused"), { name: "NotAllowedError" });
+      },
+    };
+    await withGlobals({ navigator: { mediaDevices } }, async () => {
+      expect(await backend.check("camera")).toBe(state === "granted" ? "granted" : "denied");
+      expect(await backend.request("camera")).toBe(state === "granted" ? "granted" : "denied");
+    });
+    expect(asked).toBe(state === "prompt" ? 1 : 0);
     expect(notification.prompts()).toBe(0);
   }
 });
