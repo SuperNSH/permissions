@@ -113,19 +113,22 @@ fn without_mode(entry: &str) -> &str {
     entry.split_once(':').map_or(entry, |(path, _)| path)
 }
 
-fn talks(policy: &[(String, String)], prefix: &str) -> bool {
+fn talks(policy: &[(String, String)], service: &str) -> bool {
+    let versioned = |name: &str| {
+        name.strip_prefix(service)
+            .is_some_and(|version| version.bytes().all(|byte| byte.is_ascii_digit()))
+    };
     policy
         .iter()
         .filter(|(_, access)| access == "talk" || access == "own")
         .any(|(name, _)| match name.strip_suffix(".*") {
             Some(parent) => {
-                prefix == parent
-                    || prefix
+                versioned(parent)
+                    || service
                         .strip_prefix(parent)
                         .is_some_and(|rest| rest.starts_with('.'))
-                    || name.starts_with(prefix)
             }
-            None => name.starts_with(prefix),
+            None => versioned(name),
         })
 }
 
