@@ -137,6 +137,7 @@ struct Portals {
     location_answer: u32,
     background: bool,
     notifications_refused: bool,
+    old_notification_portal: bool,
     silent: bool,
     log: Vec<String>,
 }
@@ -334,12 +335,22 @@ impl MockNotification {
         _id: String,
         _notification: HashMap<String, OwnedVariant>,
     ) -> Result<(), PortalError> {
-        if state(&self.0).notifications_refused {
+        let portals = state(&self.0);
+        if portals.notifications_refused && !portals.old_notification_portal {
             Err(PortalError::NotAllowed("Permission denied".to_owned()))
         } else {
             Err(PortalError::ZBus(
                 zbus::fdo::Error::InvalidArgs("invalid title".to_owned()).into(),
             ))
+        }
+    }
+
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        if state(&self.0).old_notification_portal {
+            1
+        } else {
+            2
         }
     }
 }
@@ -511,6 +522,26 @@ async fn linux_portal_notification_refusal_is_permanent() {
 }
 
 #[tokio::test]
+async fn linux_portal_too_old_to_tell_never_grants_notifications() {
+    let daemon = Daemon::start();
+    let old = Portals {
+        notifications_refused: true,
+        old_notification_portal: true,
+        ..Portals::default()
+    };
+    let (_service, _shared) = portals(&daemon, old).await;
+    let backend = backend(daemon.flatpak());
+    assert_eq!(
+        kind(backend.check(Permission::Notifications).await),
+        ErrorKind::Backend
+    );
+    assert_eq!(
+        kind(backend.request(Permission::Notifications).await),
+        ErrorKind::Backend
+    );
+}
+
+#[tokio::test]
 async fn linux_missing_portal_is_service_disabled() {
     let daemon = Daemon::start();
     let backend = backend(daemon.flatpak());
@@ -578,6 +609,7 @@ async fn linux_host_services_are_found_running_or_activatable() {
 }
 
 struct MockGeoClue {
+    delay: Duration,
     refusal: Arc<Mutex<Option<String>>>,
     log: Arc<Mutex<Vec<String>>>,
 }
@@ -593,6 +625,7 @@ impl MockGeoClue {
             .at(
                 path,
                 MockClient {
+                    delay: self.delay,
                     refusal: Arc::clone(&self.refusal),
                     log: Arc::clone(&self.log),
                     desktop_id: String::new(),
@@ -604,6 +637,7 @@ impl MockGeoClue {
 }
 
 struct MockClient {
+    delay: Duration,
     refusal: Arc<Mutex<Option<String>>>,
     log: Arc<Mutex<Vec<String>>>,
     desktop_id: String,
@@ -611,7 +645,8 @@ struct MockClient {
 
 #[zbus::interface(name = "org.freedesktop.GeoClue2.Client")]
 impl MockClient {
-    fn start(&self) -> zbus::fdo::Result<()> {
+    async fn start(&self) -> zbus::fdo::Result<()> {
+        async_io::Timer::after(self.delay).await;
         if let Some(reason) = self.refusal.lock().unwrap().clone() {
             return Err(zbus::fdo::Error::AccessDenied(reason));
         }
@@ -648,6 +683,7 @@ async fn linux_host_location_is_what_geoclue_says() {
     let refusal = Arc::new(Mutex::new(None));
     let log = Arc::new(Mutex::new(Vec::new()));
     let manager = MockGeoClue {
+        delay: Duration::ZERO,
         refusal: Arc::clone(&refusal),
         log: Arc::clone(&log),
     };
@@ -672,6 +708,28 @@ async fn linux_host_location_is_what_geoclue_says() {
     assert_eq!(
         kind(backend.check(Permission::Location).await),
         ErrorKind::ServiceDisabled
+    );
+}
+
+#[tokio::test]
+async fn linux_host_location_outlasts_geoclues_wait_for_an_agent() {
+    let daemon = Daemon::start();
+    let manager = MockGeoClue {
+        delay: Duration::from_millis(5500),
+        refusal: Arc::new(Mutex::new(None)),
+        log: Arc::new(Mutex::new(Vec::new())),
+    };
+    let _geoclue = Builder::address(daemon.address.as_str())
+        .name("org.freedesktop.GeoClue2")
+        .serve_at("/org/freedesktop/GeoClue2/Manager", manager)
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        backend(daemon.environment())
+            .request(Permission::Location)
+            .await,
+        Ok(Status::Granted)
     );
 }
 

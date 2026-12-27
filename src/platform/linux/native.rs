@@ -29,6 +29,9 @@ use super::{
 
 const CALL_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(120);
+// why: GeoClue waits 5 seconds for an agent before it answers Start, so a 5 second bound races that answer.
+const GEOCLUE_BOUND: Duration = Duration::from_secs(10);
+const NOTIFICATION_VERSION_THAT_CHECKS_FIRST: u32 = 2;
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -162,6 +165,14 @@ fn refusal(error: &zbus::Error) -> Result<Portal, PermissionsError> {
 
 impl Environment {
     async fn connect(&self, bus: Bus) -> Result<Connection, PermissionsError> {
+        self.connect_bounded(bus, CALL_BOUND).await
+    }
+
+    async fn connect_bounded(
+        &self,
+        bus: Bus,
+        bound: Duration,
+    ) -> Result<Connection, PermissionsError> {
         let builder = match bus {
             Bus::Session => match &self.session {
                 Some(address) => Builder::address(address.as_str()),
@@ -173,7 +184,7 @@ impl Environment {
             },
         };
         builder
-            .method_timeout(CALL_BOUND)
+            .method_timeout(bound)
             .build()
             .await
             .map_err(|_| failure(ErrorKind::ServiceDisabled))
@@ -187,6 +198,30 @@ async fn portal<'a>(
     Proxy::new(connection, DESKTOP, DESKTOP_PATH, interface)
         .await
         .map_err(backend)
+}
+
+async fn portal_version(
+    connection: &Connection,
+    interface: &str,
+) -> Result<Option<u32>, PermissionsError> {
+    let properties = portal(connection, "org.freedesktop.DBus.Properties").await?;
+    match properties
+        .call::<_, _, OwnedVariant>("Get", &(interface, "version"))
+        .await
+    {
+        Ok(value) => value
+            .downcast_ref::<u32>()
+            .map(Some)
+            .map_err(|_| failure(ErrorKind::Backend)),
+        Err(error) => {
+            let (name, _) = error_name(&error);
+            if is_missing(&name) || name == "org.freedesktop.DBus.Error.InvalidArgs" {
+                Ok(None)
+            } else {
+                Err(backend(error))
+            }
+        }
+    }
 }
 
 fn handle_token() -> String {
@@ -384,7 +419,9 @@ impl LinuxRaw for NativeLinux {
 
     fn location_service(&self) -> Answer<'_, LocationService> {
         self.run(async move |environment, _| {
-            let connection = environment.connect(Bus::System).await?;
+            let connection = environment
+                .connect_bounded(Bus::System, GEOCLUE_BOUND)
+                .await?;
             match start_geoclue(&connection, &environment.app_name).await {
                 Ok(()) => Ok(LocationService::Ready),
                 Err(error) => {
@@ -444,22 +481,14 @@ impl LinuxRaw for NativeLinux {
     fn has_location_portal(&self, background: bool) -> Answer<'_, bool> {
         self.run(async move |environment, _| {
             let connection = environment.connect(Bus::Session).await?;
-            let properties = portal(&connection, "org.freedesktop.DBus.Properties").await?;
             let needed: &[&str] = if background {
                 &[LOCATION, BACKGROUND]
             } else {
                 &[LOCATION]
             };
             for interface in needed {
-                if let Err(error) = properties
-                    .call::<_, _, OwnedVariant>("Get", &(interface, "version"))
-                    .await
-                {
-                    let (name, _) = error_name(&error);
-                    if is_missing(&name) || name == "org.freedesktop.DBus.Error.InvalidArgs" {
-                        return Ok(false);
-                    }
-                    return Err(backend(error));
+                if portal_version(&connection, interface).await?.is_none() {
+                    return Ok(false);
                 }
             }
             Ok(true)
@@ -535,9 +564,16 @@ impl LinuxRaw for NativeLinux {
     fn notification_state(&self) -> Answer<'_, Portal> {
         self.run(async move |environment, _| {
             let connection = environment.connect(Bus::Session).await?;
+            match portal_version(&connection, NOTIFICATION).await? {
+                None => return Err(failure(ErrorKind::ServiceDisabled)),
+                Some(version) if version < NOTIFICATION_VERSION_THAT_CHECKS_FIRST => {
+                    return Ok(Portal::Failed);
+                }
+                Some(_) => {}
+            }
             let notifications = portal(&connection, NOTIFICATION).await?;
             let id = "nsh-permissions-probe";
-            // why: the portal checks the permission before the notification, so an invalid one shows nothing.
+            // why: version 2 refuses a blocked app before it reads the notification, so an invalid one shows nothing.
             let invalid = Options::from([("title", Variant::from(0_u32))]);
             match notifications
                 .call::<_, _, ()>("AddNotification", &(id, invalid))
