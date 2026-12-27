@@ -1,0 +1,107 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "permissions",
+  "name": "nsh-permissions",
+  "shortName": "Permissions",
+  "tagline": "Check, request and open settings for camera, microphone, location, notifications and more in Rust and TSX.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-permissions",
+    "rust": "cargo add nsh-permissions"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Web"
+  ],
+  "features": [
+    {
+      "title": "16 permission kinds",
+      "body": "One Permission type in Rust and TSX, with support that differs by platform."
+    },
+    {
+      "title": "Five statuses",
+      "body": "granted, denied, permanentlyDenied, limited and restricted."
+    },
+    {
+      "title": "Calls with deadlines",
+      "body": "Requests time out after 30 seconds by default, checks and settings calls after 10."
+    },
+    {
+      "title": "Test doubles included",
+      "body": "TSX ships memoryBackend at nsh-permissions/memory, and the crate exports FakeBackend."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/screens/camera.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/permissions/camera.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/request-flow",
+          "file": "guides/request-flow.md",
+          "title": "Check, Request & Settings",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/platform-setup",
+          "file": "guides/platform-setup.md",
+          "title": "Platform Setup",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Basic Permission Screen",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
