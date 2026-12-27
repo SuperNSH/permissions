@@ -28,7 +28,6 @@ const SDK_WITH_RUNTIME_BLUETOOTH: u32 = 31;
 const SDK_WITH_RUNTIME_MEDIA_IMAGES: u32 = 33;
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const SDK_WITH_PARTIAL_MEDIA_SELECTION: u32 = 34;
-#[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const SDK_WITH_BACKGROUND_LOCATION: u32 = 29;
 #[cfg_attr(not(any(target_os = "android", test)), expect(dead_code))]
 const SDK_WITH_ACTIVITY_RECOGNITION: u32 = 29;
