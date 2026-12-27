@@ -60,15 +60,14 @@ pub async fn ask_for_camera() -> Result<Status, PermissionsError> {
 | Platform | Supported kinds |
 | --- | --- |
 | iOS | All 16 |
-| macOS | All except `motion` and `mediaLibrary` |
+| macOS | All 16. `motion` needs macOS 14 |
 | Android | All except `photosAddOnly`, `reminders` and `appTrackingTransparency` |
 | Windows | `camera`, `microphone`, `location` |
 | Web | `camera`, `microphone`, `location`, `notifications`, `motion` |
-| Linux | None. Every call fails with `ERR_PERMISSIONS_UNSUPPORTED_PLATFORM` |
+| Linux | All 16. See [Linux](/permissions/latest/docs/guides/platform-setup/#linux) |
 
 ## Limits
 
-- CI compiles each platform and tests the mapping against scripted answers. It does not show a system prompt or run on a device.
-- `openSettings` is not available on the web or on Linux.
-- On the web, `motion` can be checked, but a request from the undecided state returns `denied` in TSX.
-- The TSX helper `supports("apple", kind)` returns `true` for every kind, including `motion` and `mediaLibrary` on macOS, where the call fails.
+- CI tests each platform's mapping against scripted answers, Linux against mock portals, and Android on emulators. Nothing is tried on a real device.
+- `openSettings` is not available on the web. On Linux it needs GNOME or KDE.
+- The library has no screen capture kind.

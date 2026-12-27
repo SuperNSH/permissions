@@ -41,9 +41,9 @@ pub async fn ensure_microphone() -> Result<bool, PermissionsError> {
 | Status | When you see it |
 | --- | --- |
 | `granted` | The app has the permission |
-| `denied` | Not granted. On Apple this is the not-yet-asked state |
-| `permanentlyDenied` | The system will not ask again. On Apple this is any refusal. On Android it also covers a kind missing from the manifest |
-| `limited` | Partial access on Apple, for photos and the media library |
+| `denied` | Not granted. On Apple this is the not-yet-asked state. In a Linux sandbox, a camera or location not yet asked |
+| `permanentlyDenied` | The system will not ask again. On Apple this is any refusal. On Android it also covers a kind missing from the manifest. In a Linux sandbox, a refused dialog or access the sandbox does not declare |
+| `limited` | Partial access to photos and the media library: a selection on Apple and Android 14, the file chooser in a Linux sandbox |
 | `restricted` | A policy blocks the permission |
 
 Windows and the web answer `denied` for a refusal, not `permanentlyDenied`.
@@ -58,7 +58,7 @@ A request has 30 seconds and `check` and `openSettings` have 10. Past that the c
 
 ## Other errors
 
-- `ERR_PERMISSIONS_SERVICE_DISABLED`: location services are off on Apple, or the Windows privacy setting for the kind is off.
+- `ERR_PERMISSIONS_SERVICE_DISABLED`: location services are off on Apple, the Windows privacy setting for the kind is off, or on Linux the service or portal is missing or switched off.
 - `ERR_PERMISSIONS_BACKEND`: the platform service failed. On Apple this is also what a missing usage description gives.
 - `ERR_PERMISSIONS_BRIDGE_UNAVAILABLE`: the host bridge is missing.
 - `ERR_PERMISSIONS_INVALID_ARGUMENT`: an unknown kind.
